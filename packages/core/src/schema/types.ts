@@ -1,0 +1,49 @@
+export type ColumnDataType =
+  | { kind: 'integer'; bytes?: number; unsigned?: boolean }
+  | { kind: 'decimal'; precision?: number; scale?: number }
+  | { kind: 'string'; maxLength?: number }
+  | { kind: 'boolean' }
+  | { kind: 'uuid' }
+  | { kind: 'date' }
+  | { kind: 'time' }
+  | { kind: 'datetime'; timezone?: boolean }
+  | { kind: 'enum'; variants: readonly string[] }
+  | { kind: 'array'; element: ColumnDataType }
+  | { kind: 'json' }
+  | { kind: 'binary' }
+  | { kind: 'unknown'; nativeType: string };
+
+export interface ForeignKeyMeta {
+  readonly targetTable: string;
+  readonly targetColumn: string;
+}
+
+export interface ColumnMeta {
+  readonly name: string;
+  readonly propertyName: string;
+  readonly dataType: ColumnDataType;
+  readonly nullable: boolean;
+  readonly primaryKey: boolean;
+  readonly unique: boolean;
+  readonly autoIncrement: boolean;
+  readonly hasDefault: boolean;
+  readonly foreignKey?: ForeignKeyMeta;
+}
+
+export interface CompositeForeignKeyMeta {
+  readonly columns: readonly string[];
+  readonly targetTable: string;
+  readonly targetColumns: readonly string[];
+}
+
+export interface TableMeta {
+  readonly name: string;
+  readonly columns: readonly ColumnMeta[];
+  readonly compositePrimaryKey?: readonly string[];
+  readonly compositeUniqueKeys?: readonly (readonly string[])[];
+  readonly compositeForeignKeys?: readonly CompositeForeignKeyMeta[];
+}
+
+export interface SchemaMeta {
+  readonly tables: ReadonlyMap<string, TableMeta>;
+}

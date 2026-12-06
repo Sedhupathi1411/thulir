@@ -1,0 +1,16 @@
+{
+  "name": "@thulir/cli",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@thulir/core": "workspace:*",
+    "@thulir/drizzle": "workspace:*"
+  }
+}
