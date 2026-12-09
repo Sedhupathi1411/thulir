@@ -77,3 +77,49 @@ export function deriveCountSeed(input: CountSeedInput): number {
   ]);
   return Number(h & MASK_32);
 }
+
+export interface ConnectSeedInput {
+  readonly rootSeed: SeedValue;
+  readonly leftRowPath: string;
+  readonly joinTable: string;
+  readonly group?: string;
+}
+
+/**
+ * Derives an isolated 32-bit unsigned seed for deterministic M:N sampling
+ * (`plan.connect`) without replacement.
+ */
+export function deriveConnectSeed(input: ConnectSeedInput): number {
+  const h = hashSegments([
+    'connect',
+    input.rootSeed,
+    input.group,
+    input.leftRowPath,
+    input.joinTable,
+  ]);
+  return Number(h & MASK_32);
+}
+
+export interface DatasetSeedInput {
+  readonly rootSeed: SeedValue;
+  readonly rowPath: string;
+  readonly table: string;
+  readonly datasetName: string;
+  readonly tableSalt?: SeedValue;
+}
+
+/**
+ * Derives an isolated 32-bit unsigned seed shared by all columns on a single row
+ * that belong to the same `Dataset` (e.g. `org-geo` -> countryCode, city, timezone).
+ */
+export function deriveDatasetSeed(input: DatasetSeedInput): number {
+  const h = hashSegments([
+    'dataset',
+    input.rootSeed,
+    input.tableSalt,
+    input.rowPath,
+    input.table,
+    input.datasetName,
+  ]);
+  return Number(h & MASK_32);
+}

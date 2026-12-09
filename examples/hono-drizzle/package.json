@@ -1,0 +1,17 @@
+{
+  "name": "@thulir/example-hono-drizzle",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.44.0",
+    "hono": "^4.7.0"
+  },
+  "devDependencies": {
+    "thulir": "workspace:*",
+    "vitest": "^3.1.0"
+  }
+}

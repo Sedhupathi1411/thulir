@@ -1,0 +1,9 @@
+[
+  { "countryCode": "IN", "city": "Bengaluru", "timezone": "Asia/Kolkata" },
+  { "countryCode": "IN", "city": "Chennai", "timezone": "Asia/Kolkata" },
+  { "countryCode": "US", "city": "San Francisco", "timezone": "America/Los_Angeles" },
+  { "countryCode": "US", "city": "New York", "timezone": "America/New_York" },
+  { "countryCode": "GB", "city": "London", "timezone": "Europe/London" },
+  { "countryCode": "DE", "city": "Berlin", "timezone": "Europe/Berlin" },
+  { "countryCode": "JP", "city": "Tokyo", "timezone": "Asia/Tokyo" }
+]

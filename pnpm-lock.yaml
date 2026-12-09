@@ -191,6 +191,22 @@ importers:
         specifier: ^3.1.0
         version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)
 
+  examples/hono-drizzle:
+    dependencies:
+      drizzle-orm:
+        specifier: ^0.44.0
+        version: 0.44.7
+      hono:
+        specifier: ^4.7.0
+        version: 4.13.23
+    devDependencies:
+      thulir:
+        specifier: workspace:*
+        version: link:../../packages/thulir
+      vitest:
+        specifier: ^3.1.0
+        version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)
+
   packages/cli:
     dependencies:
       '@thulir/core':
@@ -967,6 +983,10 @@ packages:
     resolution: {integrity: sha512-X6fBC0pmImC70gvX2zm56go9hx0MyoGVdG0tUCkg/D+Xnh5TJsOZ7iDbOdI3PvmtrDxnu1YdDufpK2QJX1Meqw==}
     engines: {node: '>=20.20.0'}
 
+  hono@4.13.23:
+    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+    engines: {node: '>=16.9.0'}
+
   hookable@6.1.2:
     resolution: {integrity: sha512-+abwxtiEA52GCVIsQqut3S/uKTbUwYIp4Pe/vv+6py5XiXBCqMZHg6pA6Y5qhgLSEys0/cYuPbO0z1QFj5ZCmg==}
 
@@ -1649,6 +1669,8 @@ snapshots:
   get-tsconfig@5.0.0-beta.6:
     dependencies:
       resolve-pkg-maps: 1.0.0
+
+  hono@4.13.23: {}
 
   hookable@6.1.2: {}
 
