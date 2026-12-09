@@ -1,5 +1,6 @@
-import type { FactoryDefinition, Faker, SeedValue } from '@thulir/core';
+import type { ColumnRulesMap, FactoryDefinition, Faker, SeedValue } from '@thulir/core';
 import type { AnyColumn, InferInsertModel, InferSelectModel, Table } from 'drizzle-orm';
+import { getDrizzleTableName } from './extract/index.ts';
 
 export type DrizzleTableColumn<TTable extends Table> =
   TTable['_']['columns'][keyof TTable['_']['columns']];
@@ -82,9 +83,55 @@ export interface DrizzleFactory<TTable extends Table, TTraitName extends string 
   };
 }
 
-export function defineFactory<TTable extends Table, TTraitName extends string = never>(
-  _table: TTable,
-  _options: DrizzleFactoryOptions<TTable, TTraitName>,
+function buildFactoryVariant<TTable extends Table, TTraitName extends string>(
+  table: TTable,
+  baseDefinition: FactoryDefinition<InferSelectModel<TTable>>,
+  activeTraits: readonly TTraitName[],
 ): DrizzleFactory<TTable, TTraitName> {
-  throw new Error('Not implemented: defineFactory');
+  const definition: FactoryDefinition<InferSelectModel<TTable>> = {
+    ...baseDefinition,
+    activeTraits,
+  };
+
+  const traitsObj = {} as Record<TTraitName, DrizzleFactory<TTable, TTraitName>>;
+  for (const traitName of Object.keys(baseDefinition.traits) as TTraitName[]) {
+    Object.defineProperty(traitsObj, traitName, {
+      enumerable: true,
+      get() {
+        const nextActive = activeTraits.includes(traitName)
+          ? activeTraits
+          : [...activeTraits, traitName];
+        return buildFactoryVariant(table, baseDefinition, nextActive);
+      },
+    });
+  }
+
+  return {
+    table,
+    definition,
+    traits: traitsObj,
+  };
+}
+
+export function defineFactory<TTable extends Table, TTraitName extends string = never>(
+  table: TTable,
+  options: DrizzleFactoryOptions<TTable, TTraitName>,
+): DrizzleFactory<TTable, TTraitName> {
+  const tableName = getDrizzleTableName(table);
+  const matchBy = options.matchBy
+    ? Array.isArray(options.matchBy)
+      ? (options.matchBy as readonly AnyColumn[]).map((c) => c.name)
+      : [(options.matchBy as AnyColumn).name]
+    : undefined;
+
+  const baseDefinition: FactoryDefinition<InferSelectModel<TTable>> = {
+    tableName,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(matchBy ? { matchBy } : {}),
+    columns: (options.columns ?? {}) as ColumnRulesMap<InferSelectModel<TTable>>,
+    traits: (options.traits ?? {}) as Record<string, ColumnRulesMap<InferSelectModel<TTable>>>,
+    activeTraits: [],
+  };
+
+  return buildFactoryVariant<TTable, TTraitName>(table, baseDefinition, []);
 }

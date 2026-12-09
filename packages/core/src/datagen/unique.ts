@@ -7,15 +7,58 @@ export interface UniqueTracker {
 }
 
 export function createUniqueTracker(): UniqueTracker {
-  throw new Error('Not implemented: createUniqueTracker');
+  const claimed = new Map<string, Set<string>>();
+
+  return {
+    tryClaim(constraintKey: string, valueKey: string): boolean {
+      let values = claimed.get(constraintKey);
+      if (!values) {
+        values = new Set<string>();
+        claimed.set(constraintKey, values);
+      }
+      if (values.has(valueKey)) {
+        return false;
+      }
+      values.add(valueKey);
+      return true;
+    },
+    reset(): void {
+      claimed.clear();
+    },
+  };
 }
 
-export function generateUniqueValue(
-  _table: TableMeta,
-  _column: ColumnMeta,
-  _tracker: UniqueTracker,
-  _generateAttempt: (attempt: number) => unknown | Promise<unknown>,
-  _maxAttempts?: number,
+function serializeUniqueValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (value instanceof Date) return `date:${value.toISOString()}`;
+  if (typeof value === 'string') return `str:${value}`;
+  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
+    return `${typeof value}:${String(value)}`;
+  }
+  return `json:${JSON.stringify(value)}`;
+}
+
+export async function generateUniqueValue(
+  table: TableMeta,
+  column: ColumnMeta,
+  tracker: UniqueTracker,
+  generateAttempt: (attempt: number) => unknown | Promise<unknown>,
+  maxAttempts = 64,
 ): Promise<unknown> {
-  throw new Error('Not implemented: generateUniqueValue');
+  const constraintKey = `${table.name}.${column.name}`;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const candidate = await generateAttempt(attempt);
+    if (candidate === null || candidate === undefined) {
+      return candidate;
+    }
+    if (tracker.tryClaim(constraintKey, serializeUniqueValue(candidate))) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts`,
+  );
 }

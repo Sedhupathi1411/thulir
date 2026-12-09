@@ -1,0 +1,174 @@
+import {
+  mysqlEnum,
+  int as mysqlInt,
+  serial as mysqlSerial,
+  mysqlTable,
+  varchar as mysqlVarchar,
+} from 'drizzle-orm/mysql-core';
+import {
+  boolean,
+  jsonb,
+  numeric,
+  pgEnum,
+  integer as pgInt,
+  primaryKey as pgPk,
+  serial as pgSerial,
+  pgTable,
+  text as pgText,
+  timestamp as pgTimestamp,
+  unique as pgUnique,
+  varchar as pgVarchar,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import {
+  integer as sqliteInt,
+  real as sqliteReal,
+  sqliteTable,
+  text as sqliteText,
+} from 'drizzle-orm/sqlite-core';
+import { describe, expect, it } from 'vitest';
+import { extractDrizzleSchema, getDrizzleTableName } from './index.ts';
+
+describe('extractDrizzleSchema', () => {
+  it('extracts PostgreSQL tables, enums, serials, FKs, composite PKs, and uniques', () => {
+    const roleEnum = pgEnum('user_role', ['owner', 'admin', 'member']);
+
+    const orgs = pgTable('organizations', {
+      id: uuid('id').primaryKey().defaultRandom(),
+      slug: pgVarchar('slug', { length: 64 }).notNull().unique(),
+      budget: numeric('budget', { precision: 10, scale: 2 }),
+      active: boolean('active').notNull().default(true),
+      metadata: jsonb('metadata'),
+      createdAt: pgTimestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    });
+
+    const plans = pgTable('plans', {
+      id: pgSerial('id').primaryKey(),
+      name: pgText('name').notNull(),
+    });
+
+    const memberships = pgTable(
+      'org_memberships',
+      {
+        orgId: uuid('org_id')
+          .notNull()
+          .references(() => orgs.id),
+        planId: pgInt('plan_id')
+          .notNull()
+          .references(() => plans.id),
+        role: roleEnum('role').notNull().default('member'),
+      },
+      (t) => [pgPk({ columns: [t.orgId, t.planId] }), pgUnique().on(t.orgId, t.role)],
+    );
+
+    const extracted = extractDrizzleSchema({
+      roleEnum,
+      orgs,
+      plans,
+      memberships,
+      nonTableHelper: 42,
+    });
+
+    expect(extracted.dialect).toBe('postgresql');
+    expect(getDrizzleTableName(orgs)).toBe('organizations');
+    expect(extracted.schema.tables.size).toBe(3);
+
+    const orgMeta = extracted.schema.tables.get('organizations');
+    expect(orgMeta).toBeDefined();
+    const slugCol = orgMeta?.columns.find((c) => c.propertyName === 'slug');
+    expect(slugCol).toMatchObject({
+      name: 'slug',
+      dataType: { kind: 'string', maxLength: 64 },
+      nullable: false,
+      unique: true,
+    });
+
+    const createdAtCol = orgMeta?.columns.find((c) => c.propertyName === 'createdAt');
+    expect(createdAtCol).toMatchObject({
+      name: 'created_at',
+      dataType: { kind: 'datetime', timezone: true },
+      hasDefault: true,
+    });
+
+    const planIdCol = extracted.schema.tables
+      .get('plans')
+      ?.columns.find((c) => c.propertyName === 'id');
+    expect(planIdCol).toMatchObject({
+      primaryKey: true,
+      autoIncrement: true,
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+
+    const memMeta = extracted.schema.tables.get('org_memberships');
+    expect(memMeta?.compositePrimaryKey).toEqual(['org_id', 'plan_id']);
+    expect(memMeta?.compositeUniqueKeys).toEqual([['org_id', 'role']]);
+    expect(memMeta?.columns.find((c) => c.propertyName === 'orgId')?.foreignKey).toEqual({
+      targetTable: 'organizations',
+      targetColumn: 'id',
+    });
+    expect(memMeta?.columns.find((c) => c.propertyName === 'role')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['owner', 'admin', 'member'],
+    });
+  });
+
+  it('extracts SQLite tables with timestamp_ms, boolean, enums, reals, and autoIncrement', () => {
+    const users = sqliteTable('users', {
+      id: sqliteInt('id').primaryKey({ autoIncrement: true }),
+      email: sqliteText('email').notNull().unique(),
+      status: sqliteText('status', { enum: ['active', 'suspended'] }).notNull(),
+      score: sqliteReal('score'),
+      isAdmin: sqliteInt('is_admin', { mode: 'boolean' }).notNull(),
+      createdAt: sqliteInt('created_at', { mode: 'timestamp_ms' }).notNull(),
+    });
+
+    const extracted = extractDrizzleSchema({ users });
+    expect(extracted.dialect).toBe('sqlite');
+
+    const meta = extracted.schema.tables.get('users');
+    expect(meta?.columns.find((c) => c.name === 'id')?.autoIncrement).toBe(true);
+    expect(meta?.columns.find((c) => c.name === 'status')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['active', 'suspended'],
+    });
+    expect(meta?.columns.find((c) => c.name === 'score')?.dataType).toMatchObject({
+      kind: 'decimal',
+    });
+    expect(meta?.columns.find((c) => c.propertyName === 'isAdmin')?.dataType).toEqual({
+      kind: 'boolean',
+    });
+    expect(meta?.columns.find((c) => c.propertyName === 'createdAt')?.dataType).toMatchObject({
+      kind: 'datetime',
+    });
+  });
+
+  it('extracts MySQL tables with serial, varchar, and mysqlEnum', () => {
+    const items = mysqlTable('items', {
+      id: mysqlSerial('id').primaryKey(),
+      code: mysqlVarchar('code', { length: 32 }).notNull().unique(),
+      qty: mysqlInt('qty').notNull(),
+      kind: mysqlEnum('kind', ['physical', 'digital']).notNull(),
+    });
+
+    const extracted = extractDrizzleSchema({ items });
+    expect(extracted.dialect).toBe('mysql');
+    const meta = extracted.schema.tables.get('items');
+    expect(meta?.columns.find((c) => c.name === 'id')?.autoIncrement).toBe(true);
+    expect(meta?.columns.find((c) => c.name === 'code')?.dataType).toEqual({
+      kind: 'string',
+      maxLength: 32,
+    });
+    expect(meta?.columns.find((c) => c.name === 'kind')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['physical', 'digital'],
+    });
+  });
+
+  it('rejects mixed dialects or empty schema input', () => {
+    const pg = pgTable('a', { id: pgInt('id').primaryKey() });
+    const sq = sqliteTable('b', { id: sqliteInt('id').primaryKey() });
+
+    expect(() => extractDrizzleSchema({ pg, sq })).toThrow(/Mixed Drizzle dialects/);
+    expect(() => extractDrizzleSchema({})).toThrow(/No Drizzle tables/);
+  });
+});

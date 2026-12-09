@@ -70,6 +70,24 @@ export interface FactoryRegistry {
   all(): readonly FactoryDefinition[];
 }
 
-export function createFactoryRegistry(_initial?: readonly FactoryDefinition[]): FactoryRegistry {
-  throw new Error('Not implemented: createFactoryRegistry');
+export function createFactoryRegistry(initial?: readonly FactoryDefinition[]): FactoryRegistry {
+  const byTable = new Map<string, FactoryDefinition>();
+
+  if (initial) {
+    for (const factory of initial) {
+      byTable.set(factory.tableName, factory);
+    }
+  }
+
+  return {
+    register(factory: FactoryDefinition): void {
+      byTable.set(factory.tableName, factory);
+    },
+    get(tableName: string): FactoryDefinition | undefined {
+      return byTable.get(tableName);
+    },
+    all(): readonly FactoryDefinition[] {
+      return Array.from(byTable.values());
+    },
+  };
 }

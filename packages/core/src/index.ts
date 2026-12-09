@@ -150,5 +150,6 @@ export {
   pickDeterministic,
   type ReferenceDateInput,
   resolveCount,
+  resolveReferenceDate,
   sampleDistinctDeterministic,
 } from './seed/prng.ts';
