@@ -1,7 +1,14 @@
 {
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/.turbo", "!**/.vitepress/cache"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/.turbo",
+      "!**/.vitepress/cache",
+      "!docs/index.md"
+    ]
   },
   "formatter": {
     "enabled": true,

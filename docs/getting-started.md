@@ -1,22 +1,66 @@
 # Getting Started
 
-Thulir grows progressively with your codebase: start in one file with zero factories on Day 1, and split into modular `datasets/`, `factories/`, and `scenarios/` only when your domain rules need them.
+Get your first seed running in under 2 minutes — no factory files needed to start.
+
+This guide works for any URL- or file-based Drizzle database — **Neon, Supabase, Turso, Postgres, SQLite, or MySQL** — whether you're building with Next.js, Hono, SvelteKit, Astro, or plain Node.js, Bun, or Deno.
 
 ---
 
-## Installation
+## Set Up with AI
 
-```bash
+Using Cursor, Claude Code, Antigravity, or Copilot? Paste this prompt to let your assistant wire up Thulir for your schema (works for URL-based databases and Cloudflare D1):
+
+```text
+Set up Thulir (`thulir`) for deterministic database seeding in this Drizzle ORM project.
+Read the docs at https://thulir.pages.dev/llms-full.txt first, then:
+1. Install `thulir` as a dev dependency using this repo's package manager.
+2. Inspect our existing Drizzle schema and DB setup (if this project uses Cloudflare D1, set `dbLimits: { maxParams: 100 }` and create `scripts/seed.ts` with Wrangler's `getPlatformProxy()`).
+3. Create `src/seed.ts` with a `local-dev` scenario covering our core tables and foreign keys, with a fixed `referenceDate`.
+4. Run `npx thulir inspect` and `npx thulir validate`, adding factories or matchers only for columns that need custom rules.
+5. Preview the plan without writing to the database and show me the summary.
+```
+
+Or set it up manually in 3 steps below.
+
+::: tip Using Cloudflare D1 or Durable Object SQLite?
+For manual setup with Worker bindings (`env.DB` / `ctx.storage`) instead of a connection URL, jump to the [Cloudflare D1 & DO SQLite Guide](./cloudflare-d1.md).
+:::
+
+---
+
+## Step 1: Install
+
+::: code-group
+
+```bash [npm]
+npm install -D thulir
+```
+
+```bash [pnpm]
 pnpm add -D thulir
 ```
+
+```bash [yarn]
+yarn add -D thulir
+```
+
+```bash [bun]
+bun add -d thulir
+```
+
+```bash [deno]
+deno add -D npm:thulir
+```
+
+:::
 
 Requires Node.js >= 20 (or Bun / Deno / Cloudflare Workers) and `drizzle-orm >= 0.30.0`.
 
 ---
 
-## Day 1: Single File, Zero Factories
+## Step 2: Create `src/seed.ts`
 
-You do not need to write a factory for every table. Pass raw Drizzle tables directly into `plan.add` / `plan.addMany` — Thulir inspects your Drizzle schema (column types, enums, max lengths, nullability, defaults, PKs, FKs, and unique constraints) and applies coherent row-level heuristics automatically.
+Pass your Drizzle schema directly into `createThulir` and describe the rows you want. Thulir reads your column types, enums, max lengths, foreign keys, and unique constraints to fill names, emails, slugs, and dates automatically.
 
 ```ts
 // src/seed.ts
@@ -26,7 +70,7 @@ import * as schema from './db/schema';
 
 export const thulir = createThulir({
   schema,
-  // Fixed UTC reference date keeps timestamps deterministic across days and machines
+  // Fixed UTC date keeps generated timestamps identical across days and machines
   referenceDate: '2025-01-01T00:00:00.000Z',
 });
 
@@ -36,48 +80,52 @@ export const localDev = thulir.defineScenario('local-dev', { seed: 'v1' }, (plan
   plan.addMany(schema.users, 10, { orgId: acme });
 });
 
+// Export `db` so the CLI can run scenarios directly
 export { db };
-```
-
-Run it via the CLI or directly in code:
-
-```bash
-npx thulir inspect
-npx thulir validate
-npx thulir dry-run local-dev --show-samples
-npx thulir run local-dev --mode reset
 ```
 
 ---
 
-## Day 60: Modular Layout
+## Step 3: Preview and Run
 
-When your app grows to 20+ tables, split only the tables that need custom rules or traits:
+```bash
+# See which columns get realistic data automatically vs. generic placeholders
+npx thulir inspect
 
-```text
-src/seed/
-├── index.ts              # createThulir({ schema, referenceDate, datasets, matchers, factories, dbLimits })
-├── data/                 # Optional real lookup arrays / JSON (countries.ts, locations.json)
-├── datasets/             # Optional column-bound correlated datasets (defineDataset)
-│   └── geo.ts
-├── factories/            # Optional — only tables with custom rules, traits, or matchBy
-│   ├── users.ts
-│   └── tasks.ts
-└── scenarios/            # Parameterized & named scenarios
-    ├── app.ts            # Shared parameterized story
-    ├── local-dev.ts      # appScenario.with({ orgs: 2 }, { name: 'local-dev' })
-    └── staging.ts        # appScenario.with({ orgs: 15 }, { name: 'staging' })
+# Check your seed plan for errors before touching the database
+npx thulir validate
+
+# Preview planned row counts and sample rows without writing to the database
+npx thulir run local-dev --dry-run --show-samples
+
+# Clear existing rows and seed the local-dev scenario
+npx thulir run local-dev --mode reset
 ```
 
-### Factory Auto-Discovery vs. Bundled Arrays
+::: details Run directly from TypeScript (no CLI needed)
 
-- **Node CLI (`thulir run` / `validate` / `inspect`)**: You can pass `factories: './factories'` to `createThulir(...)`. The Node CLI automatically discovers and registers every exported factory under `./factories` relative to `src/seed/index.ts`.
-- **Cloudflare Workers / Edge Bundles (`workerd`)**: Pass an explicit array `factories: [userFactory, taskFactory]` so your bundle stays 100% free of `node:fs`.
+```ts
+// scripts/seed.ts
+import { db, localDev, thulir } from '../src/seed';
+
+await thulir.runScenario(db, localDev, { mode: 'reset' });
+```
+
+:::
+
+---
+
+## Growing Your Seed Setup
+
+Start in one file. When your schema grows, you can optionally split into `src/seed/factories/`, `src/seed/datasets/`, and `src/seed/scenarios/` — only creating factories for tables that need custom rules or traits:
+
+- **Node CLI**: pass `factories: './factories'` in `createThulir` to auto-discover factory files.
+- **Bundled Workers / Edge**: pass an explicit array `factories: [userFactory, taskFactory]`.
 
 ---
 
 ## Next Steps
 
-- Learn the 4-layer data resolution stack in [Data Engine](./data-engine.md).
-- Explore nested `forEach`, M:N `connect`, and `withTestPlan` in [Plans & Scenarios](./plans-and-scenarios.md).
-- Audit your schema's automatic inference coverage with `npx thulir inspect --low-only` ([CLI Reference](./cli.md)).
+- Build nested relations, many-to-many joins, and auto-rollback tests in [Plans, Scenarios & Tests](./plans-and-scenarios.md).
+- Add custom rules, traits, matchers, and real datasets in [Factories, Matchers & Datasets](./customizing-data.md).
+- See all CLI flags and safety guards in [CLI Reference](./cli.md).

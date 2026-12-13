@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitepress';
+import llmstxt from 'vitepress-plugin-llms';
 
 export default defineConfig({
   title: 'Thulir (துளிர்)',
@@ -7,7 +8,18 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
 
+  vite: {
+    plugins: [
+      llmstxt({
+        domain: 'https://thulir.pages.dev',
+        ignoreFiles: ['README.md'],
+      }),
+    ],
+  },
+
   head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
+    ['link', { rel: 'alternate', type: 'text/markdown', href: '/llms.txt', title: 'LLMs.txt' }],
     ['meta', { name: 'theme-color', content: '#16a34a' }],
     ['meta', { property: 'og:title', content: 'Thulir (துளிர்)' }],
     [
@@ -21,18 +33,13 @@ export default defineConfig({
   ],
 
   themeConfig: {
+    logo: '/logo.svg',
     siteTitle: 'Thulir (துளிர்)',
 
     nav: [
       { text: 'Guide', link: '/getting-started' },
+      { text: 'Cloudflare D1', link: '/cloudflare-d1' },
       { text: 'CLI', link: '/cli' },
-      {
-        text: 'Deploy & DBs',
-        items: [
-          { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
-          { text: 'Serverless Postgres', link: '/postgres' },
-        ],
-      },
       {
         text: 'Examples',
         link: 'https://github.com/Sedhupathi1411/thulir/tree/main/examples',
@@ -41,23 +48,20 @@ export default defineConfig({
 
     sidebar: [
       {
-        text: 'Core Guide',
+        text: 'Guide',
         items: [
           { text: 'Getting Started', link: '/getting-started' },
-          { text: 'Data Engine & Cell DAG', link: '/data-engine' },
           { text: 'Plans, Scenarios & Tests', link: '/plans-and-scenarios' },
-          { text: 'Determinism & Staging Sync', link: '/determinism-and-staging' },
+          { text: 'Factories, Matchers & Datasets', link: '/customizing-data' },
+          { text: 'CLI Reference', link: '/cli' },
+          { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
         ],
       },
       {
-        text: 'Tooling',
-        items: [{ text: 'CLI Reference', link: '/cli' }],
-      },
-      {
-        text: 'Cloudflare & Databases',
+        text: 'Under the Hood',
         items: [
-          { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
-          { text: 'Serverless PostgreSQL', link: '/postgres' },
+          { text: 'Determinism & Staging Sync', link: '/determinism-and-staging' },
+          { text: 'Data Engine & Cell DAG', link: '/data-engine' },
         ],
       },
     ],
@@ -69,7 +73,8 @@ export default defineConfig({
     socialLinks: [{ icon: 'github', link: 'https://github.com/Sedhupathi1411/thulir' }],
 
     footer: {
-      message: 'Released under the MIT License.',
+      message:
+        'Released under the MIT License · <a href="/llms.txt">llms.txt</a> · <a href="/llms-full.txt">llms-full.txt</a>',
       copyright: 'Thulir (துளிர்) — Deterministic TypeScript ORM Seeding',
     },
   },

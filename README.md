@@ -23,7 +23,7 @@ Thulir lets you write one relational data story for local development, staging d
 ## Install
 
 ```bash
-pnpm add -D thulir
+npm install -D thulir
 # drizzle-orm is a peer dependency (>= 0.30.0)
 ```
 
@@ -84,15 +84,15 @@ await thulir.withTestPlan(db, { seed: 'suspended-test' }, async (tx, plan) => {
 
 ## Documentation
 
-| Guide                                                      | Covers                                                                                                       |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [Getting Started](./docs/getting-started.md)               | Day-1 single file → Day-60 modular `src/seed/` layout                                                        |
-| [Data Engine](./docs/data-engine.md)                       | Precedence stack, `defineFactory`, `matchers`, `defineDataset`, `related()`/`children()`, `CellCycleError`   |
-| [Plans & Scenarios](./docs/plans-and-scenarios.md)         | `forEach`, scoped FKs, `connect` (M:N), `pickFrom`, `fillRemaining`, circular FKs, `withTestPlan`            |
-| [Determinism & Staging](./docs/determinism-and-staging.md) | HD seed derivation, git merge safety, `referenceDate`, seed rotation, `mode: 'skipExisting'`                 |
-| [CLI Reference](./docs/cli.md)                             | `thulir run`, `dry-run`, `validate`, `inspect`, auto-discovery, production guard                             |
-| [Cloudflare D1 & DO SQLite](./docs/cloudflare-d1.md)       | `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`, Durable Object SQLite per-tenant seeding               |
-| [Serverless Postgres](./docs/postgres.md)                  | Cloudflare Workers with Hyperdrive (`postgres.js`) & Neon (`neon-http` / `neon-serverless`) + Docker Compose |
+| Guide                                                        | Covers                                                                                            |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| [Getting Started](./docs/getting-started.md)                 | Day-1 single file → Day-60 modular `src/seed/` layout                                             |
+| [Plans & Scenarios](./docs/plans-and-scenarios.md)           | `forEach`, scoped FKs, `connect` (M:N), `pickFrom`, `fillRemaining`, circular FKs, `withTestPlan` |
+| [Factories, Matchers & Datasets](./docs/customizing-data.md) | `defineFactory`, traits, `matchers`, `defineDataset`, `related()`, `children()`                   |
+| [CLI Reference](./docs/cli.md)                               | `thulir run` (`--dry-run`), `validate`, `inspect`, auto-discovery, production guard               |
+| [Cloudflare D1 & DO SQLite](./docs/cloudflare-d1.md)         | `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`, Durable Object SQLite per-tenant seeding    |
+| [Determinism & Staging](./docs/determinism-and-staging.md)   | HD seed derivation, git merge safety, `referenceDate`, seed rotation, `mode: 'skipExisting'`      |
+| [Data Engine & Cell DAG](./docs/data-engine.md)              | Under the hood: precedence stack, heuristics, 3-state Cell DAG, `CellCycleError`, async replay    |
 
 ---
 

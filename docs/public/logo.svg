@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Thulir logo">
+  <defs>
+    <linearGradient id="thulir-leaf-right" x1="64" y1="68" x2="108" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#15803d" />
+      <stop offset="55%" stop-color="#16a34a" />
+      <stop offset="100%" stop-color="#4ade80" />
+    </linearGradient>
+    <linearGradient id="thulir-leaf-left" x1="64" y1="78" x2="20" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#166534" />
+      <stop offset="55%" stop-color="#16a34a" />
+      <stop offset="100%" stop-color="#22c55e" />
+    </linearGradient>
+    <linearGradient id="thulir-stem" x1="64" y1="104" x2="64" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#15803d" />
+      <stop offset="100%" stop-color="#22c55e" />
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle soil / seed arc -->
+  <path
+    d="M36 106C46 99 82 99 92 106"
+    stroke="url(#thulir-stem)"
+    stroke-width="6.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Stem -->
+  <path
+    d="M64 101C64 86 63 74 64 62"
+    stroke="url(#thulir-stem)"
+    stroke-width="7"
+    stroke-linecap="round"
+  />
+
+  <!-- Left leaf -->
+  <path
+    d="M63 77C42 79 22 66 20 45C42 40 59 54 63 77Z"
+    fill="url(#thulir-leaf-left)"
+  />
+  <path
+    d="M60 74C49 65 39 58 30 52"
+    stroke="#bbf7d0"
+    stroke-opacity="0.65"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Right leaf -->
+  <path
+    d="M64 67C64 38 84 22 108 24C108 50 90 68 64 67Z"
+    fill="url(#thulir-leaf-right)"
+  />
+  <path
+    d="M68 63C78 52 88 43 97 34"
+    stroke="#dcfce7"
+    stroke-opacity="0.7"
+    stroke-width="2.75"
+    stroke-linecap="round"
+  />
+</svg>

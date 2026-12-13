@@ -11,8 +11,16 @@ The `thulir` CLI runs in Node.js (`>= 20`) and auto-discovers your seed entry, `
 Executes a named scenario against your configured database.
 
 ```bash
+# Preview planned row counts and sample data without writing to the database
+npx thulir run local-dev --dry-run --show-samples
+
+# Clear tables and seed local-dev (default mode: reset)
 npx thulir run local-dev
+
+# Seed staging idempotently without overwriting existing edits
 npx thulir run staging --mode skipExisting
+
+# Override root seed and print sample rows per table
 npx thulir run local-dev --seed v2 --show-samples
 ```
 
@@ -20,19 +28,10 @@ Options:
 
 - `--mode <mode>` — `reset` (default) | `skipExisting` | `append`
 - `--seed <value>` — Override the scenario's root seed
+- `--dry-run` — Expand and resolve in memory without writing to the database (no live DB needed)
 - `--show-samples` — Print up to 3 sample rows per table
 - `--allow-prod` — Explicitly bypass the production target safety guard
 - `--cwd <path>` — Project directory (defaults to `process.cwd()`)
-
----
-
-### `thulir dry-run <scenario>`
-
-Expands and resolves the entire scenario in memory without writing to any database (does not even require a live `db` connection).
-
-```bash
-npx thulir dry-run staging --show-samples
-```
 
 ---
 
@@ -44,7 +43,10 @@ Pre-DB static + in-memory check (ideal for CI pull request checks):
 2. Runs a **1-row-per-table in-memory resolution pass** across your entire schema, factories, matchers, and datasets to catch `CellCycleError` or broken generators before touching any database.
 
 ```bash
+# Validate all discovered scenarios + run pre-DB cycle check
 npx thulir validate
+
+# Validate only the staging scenario
 npx thulir validate staging
 ```
 
@@ -52,16 +54,32 @@ npx thulir validate staging
 
 ### `thulir inspect`
 
-Audits every table and column using the exact same precedence as runtime (`factory` → `matcher` → `dataset` → `resolveBuiltinRule`), classifying each column as `high` or `low` confidence.
+Shows how every column in your schema will be generated — distinguishing columns that get **realistic values automatically** (via a factory, matcher, dataset, FK, enum, or built-in heuristic like `email`/`slug`) from domain-specific columns (like `gstin` or `taxCode`) that fall back to **generic placeholder values** (`low` confidence).
+
+```text
+TABLE          COLUMN  SOURCE        CONFIDENCE  REASON
+-------------  ------  ------------  ----------  ------------------------
+organizations  slug    heuristic     high        derived from row.name
+organizations  city    dataset       high        dataset "org-geo" (city)
+organizations  gstin   sql_fallback  low         generic string fallback
+users          email   heuristic     high        derived from row.firstName + row.lastName
+
+Summary: 3/4 high confidence, 1 low confidence.
+```
 
 ```bash
+# Print full column report across all tables
 npx thulir inspect
+
+# Show only columns falling back to generic placeholders
 npx thulir inspect --low-only
+
+# Machine-readable JSON output (full or fallback-only)
 npx thulir inspect --json
 npx thulir inspect --low-only --json
 ```
 
-Use `--low-only` to immediately spot the handful of domain-specific columns (e.g. `gstin`, `taxCode`) that deserve a matcher or factory rule.
+Use `--low-only` to spot the handful of domain-specific columns worth adding a matcher or factory rule for, without writing factories for your whole schema.
 
 ---
 

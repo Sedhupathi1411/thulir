@@ -9,7 +9,7 @@ Deterministic, git-branch-safe database seeding and test factories for TypeScrip
 ## Install
 
 ```bash
-pnpm add -D thulir
+npm install -D thulir
 ```
 
 ## Quick Example
@@ -44,6 +44,6 @@ await thulir.runScenario(db, localDev, { mode: 'reset' });
 
 - `thulir`: Core runtime-agnostic types & helpers (`SeedMode`, `CountSpec`, `Prng`, `CellCycleError`, etc.)
 - `thulir/drizzle`: Drizzle ORM integration (`createThulir`, `defineFactory`, `defineDataset`, `createDrizzleAdapter`)
-- `thulir` CLI (`npx thulir --help`): `run`, `dry-run`, `validate`, `inspect`
+- `thulir` CLI (`npx thulir --help`): `run` (`--dry-run`), `validate`, `inspect`
 
 See the full documentation and 5 live examples (Node SQLite, Cloudflare D1, D1 + Durable Object SQLite, Hyperdrive Postgres, Neon Serverless Postgres) in the repository `docs/` and `examples/` directories.

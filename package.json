@@ -24,6 +24,7 @@
     "tsdown": "^0.23.8",
     "typescript": "^5.8.0",
     "vitepress": "^1.6.3",
+    "vitepress-plugin-llms": "^1.15.0",
     "vitest": "^3.1.0"
   }
 }
