@@ -1,7 +1,7 @@
 {
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/.turbo"]
+    "includes": ["**", "!**/dist", "!**/node_modules", "!**/.turbo", "!**/.vitepress/cache"]
   },
   "formatter": {
     "enabled": true,

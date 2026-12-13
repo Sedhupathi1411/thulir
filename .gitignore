@@ -9,3 +9,5 @@ coverage/
 *.sqlite
 *.sqlite3
 .wrangler/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

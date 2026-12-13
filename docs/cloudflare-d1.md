@@ -1,52 +1,48 @@
-# Cloudflare Workers + D1 Seeding Recipe
+# Cloudflare Workers: D1 & Durable Object SQLite
 
-`@thulir/core` and `@thulir/drizzle` compile with zero Node.js built-ins (`"types": []`), so they run identically in Node.js scripts, Vitest, and Cloudflare Workers (`workerd`).
-
----
-
-## Key D1 Requirements
-
-1. **Set `dbLimits: { maxParams: 100 }`**: Cloudflare D1 enforces a maximum of **100 bound SQL parameters per statement**. Configuring `dbLimits.maxParams` tells Thulir's Drizzle adapter to automatically chunk multi-row `INSERT` / `UPSERT` batches within D1's limit.
-2. **Pass explicit `factories: [...]` in bundled Worker code**: Directory auto-discovery (`factories: './factories'`) is a Node CLI feature. In bundled Workers/tests, pass your factory array directly (`factories: [userFactory, taskFactory]`).
-3. **Set a fixed `referenceDate`**: Ensures deterministic timestamps across local Miniflare/Wrangler D1 and remote staging D1.
+`@thulir/core` and `@thulir/drizzle` compile with `"types": []` and zero Node.js built-ins, so they run natively inside Cloudflare Workers (`workerd`) alongside both **D1** and **Durable Object SQLite**.
 
 ---
 
-## 1. Define Your Thulir Instance (`src/seed/index.ts`)
+## Key Edge Requirements
+
+1. **Set `dbLimits: { maxParams: 100 }`**: Cloudflare D1 enforces a maximum of **100 bound SQL parameters per statement**. Thulir's Drizzle adapter automatically chunks multi-row `INSERT` / `UPSERT` batches to stay within this limit.
+2. **Pass explicit `factories: [...]` in Worker code**: Directory auto-discovery (`factories: './factories'`) is a Node CLI feature. In bundled Workers, pass your factory array directly (`factories: [userFactory, taskFactory]`).
+3. **Automatic non-transactional / sync-tx session handling**: Thulir inspects Drizzle's internal session kind and automatically handles both:
+   - **`SQLiteD1Session` (`drizzle-orm/d1`)** — avoids SQL `BEGIN TRANSACTION` statements that D1 rejects.
+   - **`SQLiteDOSession` (`drizzle-orm/durable-sqlite`)** — avoids passing `async` callbacks into Durable Objects' synchronous `storage.transactionSync()`.
+
+---
+
+## Pattern 1: Cloudflare D1 Only
+
+See full working example: [`examples/cloudflare-d1`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/cloudflare-d1)
+
+### Configure Thulir (`src/seed/index.ts`)
 
 ```ts
+// src/seed/index.ts
 import { createThulir } from 'thulir/drizzle';
 import * as schema from '../db/schema';
-import { orgGeoDataset } from './datasets/geo';
-import { taskFactory } from './factories/tasks';
-import { userFactory } from './factories/users';
+import { taskFactory, userFactory } from './factories';
 
 export const thulir = createThulir({
   schema,
   referenceDate: '2025-01-01T00:00:00.000Z',
-  datasets: [orgGeoDataset],
-  // Explicit array works in both Node scripts and Cloudflare workerd bundles
   factories: [userFactory, taskFactory],
-  dbLimits: {
-    maxParams: 100,
-  },
+  dbLimits: { maxParams: 100 },
 });
-
-export const { defineScenario, createPlan, runScenario, inspect } = thulir;
 ```
 
----
-
-## 2. Local D1 Seeding via Wrangler `getPlatformProxy()`
-
-Use Wrangler's `getPlatformProxy()` from a Node script (`scripts/seed-d1.ts`) to seed your local D1 database (backed by Miniflare) with the exact same Drizzle D1 driver your Worker uses:
+### Local Seeding with Wrangler `getPlatformProxy()` (`scripts/seed-local.ts`)
 
 ```ts
+// scripts/seed-local.ts
 import { drizzle } from 'drizzle-orm/d1';
 import { getPlatformProxy } from 'wrangler';
 import * as schema from '../src/db/schema';
 import { runScenario } from '../src/seed';
-import { localDevScenario } from '../src/seed/scenarios/local-dev';
+import { localDevScenario } from '../src/seed/scenario';
 
 const { env, dispose } = await getPlatformProxy<{ DB: D1Database }>({
   configPath: './wrangler.jsonc',
@@ -55,32 +51,54 @@ const { env, dispose } = await getPlatformProxy<{ DB: D1Database }>({
 
 try {
   const db = drizzle(env.DB, { schema });
-  const result = await runScenario(db, localDevScenario, {
-    mode: 'reset',
-  });
+  const result = await runScenario(db, localDevScenario, { mode: 'reset' });
   console.log(`Seeded ${result.summary.totalRows} rows into local D1.`);
 } finally {
   await dispose();
 }
 ```
 
-Run it after applying migrations:
-
 ```bash
 wrangler d1 migrations apply DB --local
-npx tsx scripts/seed-d1.ts
+node --experimental-strip-types scripts/seed-local.ts
 ```
+
+For long-lived preview/staging D1 databases, pass `{ mode: 'skipExisting' }` to hydrate existing rows without overwriting manual edits.
 
 ---
 
-## 3. Staging / Preview D1 Seeding (`mode: 'skipExisting'`)
+## Pattern 2: Hybrid D1 + Durable Object SQLite
 
-For long-lived staging or preview D1 databases where QA/team members edit records manually, run with `mode: 'skipExisting'` so pre-existing rows are hydrated without overwriting human edits:
+See full working example: [`examples/cloudflare-d1-do`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/cloudflare-d1-do)
+
+A common Cloudflare SaaS architecture stores global tenant directory tables (`organizations`, `users`) in **D1**, and tenant-isolated operational tables (`boards`, `cards`) inside a per-organization **SQLite-backed Durable Object** (`new_sqlite_classes` in `wrangler.jsonc`).
+
+Seed each Durable Object deterministically using the tenant's `orgSlug` in the root seed so every tenant gets reproducible, distinct data:
 
 ```ts
-await runScenario(db, stagingScenario, {
-  mode: 'skipExisting',
-});
-```
+// src/workspace-do.ts
+import { DurableObject } from 'cloudflare:workers';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import * as doSchema from './db/do-schema';
+import { doThulir, workspaceScenario } from './seed/do';
 
-> **Note on D1 Transactions**: D1 does not support interactive multi-statement SQL transactions inside `db.transaction()`. Thulir's Drizzle adapter gracefully executes batches sequentially when `db.transaction` is unavailable or unsupported, while still respecting `dbLimits.maxParams` chunking and topological FK order.
+export class WorkspaceDO extends DurableObject<Env> {
+  private readonly db;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.db = drizzle(ctx.storage, { schema: doSchema });
+    ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(doSchema.DO_SCHEMA_DDL);
+    });
+  }
+
+  async seedWorkspace(orgSlug: string, mode: 'reset' | 'skipExisting' = 'reset') {
+    const result = await doThulir.runScenario(this.db, workspaceScenario, {
+      seed: `workspace:${orgSlug}`,
+      mode,
+    });
+    return result.summary;
+  }
+}
+```

@@ -8,6 +8,9 @@
   },
   "scripts": {
     "build": "pnpm --filter thulir build",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "pnpm -r typecheck",
@@ -20,6 +23,7 @@
     "@types/node": "^22.0.0",
     "tsdown": "^0.23.8",
     "typescript": "^5.8.0",
+    "vitepress": "^1.6.3",
     "vitest": "^3.1.0"
   }
 }
