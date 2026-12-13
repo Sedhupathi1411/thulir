@@ -6,6 +6,7 @@ export interface RunCommandOptions {
   readonly scenario: string;
   readonly mode?: SeedMode;
   readonly seed?: SeedValue;
+  readonly dryRun?: boolean;
   readonly allowProd?: boolean;
   readonly showSamples?: boolean;
   readonly cwd?: string;
@@ -32,16 +33,18 @@ export function formatSeedSummary(summary: SeedSummary, label: string): string {
 }
 
 export async function executeRunCommand(options: RunCommandOptions): Promise<number> {
-  const guard = checkProductionTarget({ env: options.env ?? process.env });
-  if (guard.isProduction && !options.allowProd) {
-    console.error(
-      [
-        'Refusing to run seed against a detected production target:',
-        ...guard.reasons.map((r) => `  - ${r}`),
-        'Re-run with --allow-prod only if you intentionally want to seed this database.',
-      ].join('\n'),
-    );
-    return 1;
+  if (!options.dryRun) {
+    const guard = checkProductionTarget({ env: options.env ?? process.env });
+    if (guard.isProduction && !options.allowProd) {
+      console.error(
+        [
+          'Refusing to run seed against a detected production target:',
+          ...guard.reasons.map((r) => `  - ${r}`),
+          'Re-run with --allow-prod only if you intentionally want to seed this database.',
+        ].join('\n'),
+      );
+      return 1;
+    }
   }
 
   const workspace = await loadWorkspace(options.cwd);
@@ -52,6 +55,16 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
       `Scenario "${options.scenario}" not found.${available.length > 0 ? ` Available scenarios: ${available.join(', ')}` : ''}`,
     );
     return 1;
+  }
+
+  if (options.dryRun) {
+    const result = await workspace.thulir.runScenario(undefined, scenario, {
+      dryRun: true,
+      seed: options.seed,
+      showSamples: options.showSamples,
+    });
+    console.log(formatSeedSummary(result.summary, `Dry-run scenario "${scenario.name}"`));
+    return 0;
   }
 
   if (!workspace.db) {

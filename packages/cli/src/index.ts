@@ -28,6 +28,7 @@ export interface ParsedCliArgs {
   readonly target?: string;
   readonly mode?: SeedMode;
   readonly seed?: SeedValue;
+  readonly dryRun: boolean;
   readonly allowProd: boolean;
   readonly showSamples: boolean;
   readonly json: boolean;
@@ -40,6 +41,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let target: string | undefined;
   let mode: SeedMode | undefined;
   let seed: SeedValue | undefined;
+  let dryRun = false;
   let allowProd = false;
   let showSamples = false;
   let json = false;
@@ -50,7 +52,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     const arg = argv[i];
     if (!arg) continue;
 
-    if (arg === '--allow-prod') {
+    if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--allow-prod') {
       allowProd = true;
     } else if (arg === '--show-samples') {
       showSamples = true;
@@ -78,7 +82,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
-  return { command, target, mode, seed, allowProd, showSamples, json, lowOnly, cwd };
+  return { command, target, mode, seed, dryRun, allowProd, showSamples, json, lowOnly, cwd };
 }
 
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
@@ -94,14 +98,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         '  thulir <command> [options]',
         '',
         'Commands:',
-        '  run <scenario>       Execute a seed scenario',
-        '  dry-run <scenario>   Preview a seed scenario without writing to the database',
+        '  run <scenario>       Execute a seed scenario (add --dry-run to preview without DB writes)',
         '  validate [scenario]  Validate factories and scenarios against your ORM schema',
-        '  inspect              Audit column generation confidence across your schema',
+        '  inspect              See which columns get realistic data vs. generic placeholders',
         '',
         'Options:',
         '  --mode <mode>        Execution mode: reset | skipExisting | append',
         '  --seed <value>       Override scenario root seed',
+        '  --dry-run            Preview planned rows without writing to the database',
         '  --show-samples       Print sample generated rows',
         '  --allow-prod         Bypass production target safety guard',
         '  --low-only           Show only low-confidence columns (inspect)',
@@ -126,6 +130,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       scenario: target,
       mode: parsed.mode,
       seed: parsed.seed,
+      dryRun: parsed.dryRun,
       allowProd: parsed.allowProd,
       showSamples: parsed.showSamples,
       cwd: parsed.cwd,

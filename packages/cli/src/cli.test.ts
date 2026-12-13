@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  executeDryRunCommand,
   executeInspectCommand,
   executeRunCommand,
   executeValidateCommand,
   loadWorkspace,
+  runCli,
 } from './index.ts';
 
 const EXAMPLE_CWD = path.resolve(import.meta.dirname, '../../../examples/hono-drizzle');
@@ -116,14 +116,26 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
       errors.push(String(msg));
     });
 
-    const dryCode = await executeDryRunCommand({
-      cwd: EXAMPLE_CWD,
-      scenario: 'local-dev',
-      showSamples: true,
-    });
+    const dryCode = await runCli([
+      'run',
+      'local-dev',
+      '--dry-run',
+      '--show-samples',
+      '--cwd',
+      EXAMPLE_CWD,
+    ]);
     expect(dryCode).toBe(0);
     expect(logs.join('\n')).toContain('Dry-run scenario "local-dev"');
     expect(logs.join('\n')).toContain('sample:');
+
+    // --dry-run safely skips prod-guard since no DB writes occur
+    const prodDryCode = await executeRunCommand({
+      cwd: EXAMPLE_CWD,
+      scenario: 'local-dev',
+      dryRun: true,
+      env: { NODE_ENV: 'production' },
+    });
+    expect(prodDryCode).toBe(0);
 
     // Production guard blocks without --allow-prod
     const blockedCode = await executeRunCommand({
