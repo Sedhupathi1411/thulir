@@ -1,7 +1,7 @@
 import type { ColumnMeta, TableMeta } from '../schema/types.ts';
 import type { SeedValue } from '../seed/hash.ts';
 import type { Prng } from '../seed/prng.ts';
-import type { MatcherPattern } from './matcher.ts';
+import { type MatcherPattern, matchesPattern } from './matcher.ts';
 
 export type DatasetFieldPattern = MatcherPattern | readonly MatcherPattern[];
 
@@ -66,15 +66,62 @@ export interface DatasetMatch {
  * real record deterministically and respect explicit overrides as constraints.
  */
 export function defineDataset<TRecord extends object>(
-  _options: DatasetOptions<TRecord>,
+  options: DatasetOptions<TRecord>,
 ): Dataset<TRecord> {
-  throw new Error('Not implemented: defineDataset');
+  if (!options.name || options.name.trim().length === 0) {
+    throw new Error('defineDataset requires a non-empty "name"');
+  }
+
+  const fieldEntries = Object.entries(options.fields);
+  if (fieldEntries.length === 0) {
+    throw new Error(`Dataset "${options.name}" must map at least one field`);
+  }
+
+  const hasRecords = 'records' in options && options.records !== undefined;
+  const hasPick = 'pick' in options && options.pick !== undefined;
+
+  if (hasRecords === hasPick) {
+    throw new Error(
+      `Dataset "${options.name}" must provide either "records" or "pick" (but not both)`,
+    );
+  }
+
+  if (hasRecords && Array.isArray(options.records) && options.records.length === 0) {
+    throw new Error(`Dataset "${options.name}" cannot have an empty "records" array`);
+  }
+
+  return {
+    name: options.name,
+    fields: options.fields,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(hasRecords ? { records: options.records } : {}),
+    ...(hasPick ? { pick: options.pick } : {}),
+  };
+}
+
+export function matchesDatasetFieldPattern(
+  table: TableMeta,
+  column: ColumnMeta,
+  pattern: DatasetFieldPattern,
+): boolean {
+  if (Array.isArray(pattern)) {
+    return (pattern as readonly MatcherPattern[]).some((p) => matchesPattern(table, column, p));
+  }
+  return matchesPattern(table, column, pattern as MatcherPattern);
 }
 
 export function matchDataset(
-  _table: TableMeta,
-  _column: ColumnMeta,
-  _datasets: readonly AnyDataset[],
+  table: TableMeta,
+  column: ColumnMeta,
+  datasets: readonly AnyDataset[],
 ): DatasetMatch | undefined {
-  throw new Error('Not implemented: matchDataset');
+  for (const dataset of datasets) {
+    for (const [fieldKey, pattern] of Object.entries(dataset.fields)) {
+      if (pattern === undefined) continue;
+      if (matchesDatasetFieldPattern(table, column, pattern as DatasetFieldPattern)) {
+        return { dataset, fieldKey };
+      }
+    }
+  }
+  return undefined;
 }

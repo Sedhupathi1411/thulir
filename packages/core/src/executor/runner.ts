@@ -14,7 +14,7 @@ import {
 import { topologicalSort } from '../schema/topo.ts';
 import type { SchemaMeta, TableMeta } from '../schema/types.ts';
 import type { ReferenceDateInput } from '../seed/prng.ts';
-import type { OrmAdapter } from './adapter.ts';
+import type { OrmAdapter, UpdateRowPatch } from './adapter.ts';
 
 export interface PushOptions {
   readonly mode?: SeedMode;
@@ -106,12 +106,28 @@ export async function executePlan(
 
   if (options?.dryRun) {
     for (const batch of expanded.batches) {
+      const table = schema.tables.get(batch.tableName);
       let inserted = 0;
       let upserted = 0;
       const samples: Record<string, unknown>[] = [];
 
       for (const rowSpec of batch.rows) {
         const row = { ...(resolved.valuesByRowId.get(rowSpec.rowId) ?? {}) };
+        if (table) {
+          for (const edge of rowSpec.edges) {
+            const parentRow = materializedByRowId.get(edge.targetRowId);
+            if (!parentRow) continue;
+            const targetKey = resolveTargetColumnKey(
+              schema,
+              table,
+              edge.fkColumn,
+              edge.targetTable,
+            );
+            if (targetKey in parentRow) {
+              row[edge.fkColumn] = parentRow[targetKey];
+            }
+          }
+        }
         materializedByRowId.set(rowSpec.rowId, row);
         if (rowSpec.kind === 'upsert' || rowSpec.kind === 'upsertMany') {
           upserted++;
@@ -244,6 +260,43 @@ export async function executePlan(
           skipped: 0,
           ...(options?.showSamples ? { samples } : {}),
         });
+      }
+
+      if (resolved.deferredUpdates.length > 0 && resolved.resolveDeferred) {
+        const patchesByRowId = await resolved.resolveDeferred(materializedByRowId);
+        const updatesByTable = new Map<string, UpdateRowPatch[]>();
+
+        for (const [rowId, patchValues] of patchesByRowId) {
+          const spec = expanded.rowsById.get(rowId);
+          const materialized = materializedByRowId.get(rowId);
+          if (!spec || !materialized) continue;
+          const table = schema.tables.get(spec.tableName);
+          if (!table) continue;
+
+          const pkColumns = table.columns.filter((c) => c.primaryKey);
+          const where: Record<string, unknown> = {};
+          for (const pkCol of pkColumns) {
+            where[pkCol.propertyName] =
+              pkCol.propertyName in materialized
+                ? materialized[pkCol.propertyName]
+                : materialized[pkCol.name];
+          }
+          if (Object.keys(where).length === 0) continue;
+
+          let list = updatesByTable.get(table.name);
+          if (!list) {
+            list = [];
+            updatesByTable.set(table.name, list);
+          }
+          list.push({ where, values: patchValues });
+
+          // Mutate in-place so SeedResult.get() and summary samples reflect final values
+          Object.assign(materialized, patchValues);
+        }
+
+        for (const [tableName, updates] of updatesByTable) {
+          await txAdapter.updateBatch({ tableName, updates });
+        }
       }
     });
   }

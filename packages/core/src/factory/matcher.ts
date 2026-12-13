@@ -20,10 +20,40 @@ export interface ColumnMatcher {
   readonly name?: string;
 }
 
+export function matchesPattern(
+  table: TableMeta,
+  column: ColumnMeta,
+  pattern: MatcherPattern,
+): boolean {
+  if (typeof pattern === 'string') {
+    return column.propertyName === pattern || column.name === pattern;
+  }
+
+  if (pattern instanceof RegExp) {
+    const resetStateful = pattern.global || pattern.sticky;
+    if (resetStateful) pattern.lastIndex = 0;
+    if (pattern.test(column.propertyName)) {
+      if (resetStateful) pattern.lastIndex = 0;
+      return true;
+    }
+    if (resetStateful) pattern.lastIndex = 0;
+    const matched = pattern.test(column.name);
+    if (resetStateful) pattern.lastIndex = 0;
+    return matched;
+  }
+
+  return Boolean(pattern(column, table));
+}
+
 export function matchColumn(
-  _table: TableMeta,
-  _column: ColumnMeta,
-  _matchers: readonly ColumnMatcher[],
+  table: TableMeta,
+  column: ColumnMeta,
+  matchers: readonly ColumnMatcher[],
 ): ColumnMatcher | undefined {
-  throw new Error('Not implemented: matchColumn');
+  for (const matcher of matchers) {
+    if (matchesPattern(table, column, matcher.match)) {
+      return matcher;
+    }
+  }
+  return undefined;
 }

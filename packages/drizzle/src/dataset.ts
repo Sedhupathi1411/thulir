@@ -1,11 +1,17 @@
-import type {
-  Dataset,
-  DatasetConstraints,
-  DatasetLoader,
-  DatasetPicker,
-  SeedValue,
+import {
+  type Dataset,
+  type DatasetConstraints,
+  type DatasetFieldPattern,
+  type DatasetFields,
+  type DatasetLoader,
+  type DatasetOptions,
+  type DatasetPicker,
+  defineDataset as defineCoreDataset,
+  type MatcherPredicate,
+  type SeedValue,
 } from '@thulir/core';
 import type { AnyColumn, Column, GetColumnData } from 'drizzle-orm';
+import { getDrizzleTableName } from './extract/index.ts';
 
 export type DrizzleDatasetColumnTarget = AnyColumn | readonly [AnyColumn, ...AnyColumn[]];
 
@@ -57,12 +63,55 @@ export interface DrizzleDataset<
   readonly columns: TColumns;
 }
 
+function columnToPredicate(col: AnyColumn): MatcherPredicate {
+  const boundTableName = getDrizzleTableName(col.table);
+  const boundSqlName = col.name;
+  return (column, table) => table.name === boundTableName && column.name === boundSqlName;
+}
+
+function buildCoreFields<TColumns extends DrizzleDatasetColumnsMap>(
+  columns: TColumns,
+): DatasetFields<InferDatasetRecord<TColumns>> {
+  const fields: Record<string, DatasetFieldPattern> = {};
+  for (const [fieldKey, target] of Object.entries(columns)) {
+    if (Array.isArray(target)) {
+      fields[fieldKey] = (target as readonly AnyColumn[]).map(columnToPredicate);
+    } else {
+      fields[fieldKey] = columnToPredicate(target as AnyColumn);
+    }
+  }
+  return fields as DatasetFields<InferDatasetRecord<TColumns>>;
+}
+
 /**
  * Defines a Drizzle-typed correlated dataset bound directly to schema columns.
  * Record shapes and override constraints are inferred from the Drizzle columns with zero magic strings.
  */
 export function defineDataset<const TColumns extends DrizzleDatasetColumnsMap>(
-  _options: DrizzleDatasetOptions<TColumns>,
+  options: DrizzleDatasetOptions<TColumns>,
 ): DrizzleDataset<TColumns> {
-  throw new Error('Not implemented: defineDataset');
+  const fields = buildCoreFields(options.columns);
+
+  const coreOptions = (
+    'records' in options && options.records !== undefined
+      ? {
+          name: options.name,
+          fields,
+          ...(options.seed !== undefined ? { seed: options.seed } : {}),
+          records: options.records,
+        }
+      : {
+          name: options.name,
+          fields,
+          ...(options.seed !== undefined ? { seed: options.seed } : {}),
+          pick: options.pick,
+        }
+  ) as DatasetOptions<InferDatasetRecord<TColumns>>;
+
+  const coreDataset = defineCoreDataset(coreOptions);
+
+  return {
+    ...coreDataset,
+    columns: options.columns,
+  };
 }
