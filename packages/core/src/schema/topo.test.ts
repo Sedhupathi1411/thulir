@@ -71,9 +71,11 @@ describe('topologicalSort', () => {
       'orders',
       'order_items',
     ]);
+    expect(result.deferredFkEdges).toEqual([]);
+    expect(result.cycles).toEqual([]);
   });
 
-  it('handles nullable self-references safely and rejects non-nullable self-references', () => {
+  it('handles nullable self-references safely and reports non-nullable self-references', () => {
     const nullableSchema = makeSchema([
       makeTable('employees', [{ col: 'manager_id', target: 'employees', nullable: true }]),
     ]);
@@ -82,21 +84,63 @@ describe('topologicalSort', () => {
     expect(res.selfReferences).toEqual([
       { table: 'employees', column: 'manager_id', nullable: true },
     ]);
+    expect(res.deferredFkEdges).toEqual([
+      {
+        table: 'employees',
+        column: 'manager_id',
+        propertyName: 'manager_id',
+        targetTable: 'employees',
+        nullable: true,
+      },
+    ]);
+    expect(res.cycles).toEqual([]);
 
     const nonNullableSchema = makeSchema([
       makeTable('broken', [{ col: 'parent_id', target: 'broken', nullable: false }]),
     ]);
-    expect(() => topologicalSort(nonNullableSchema)).toThrowError(SchemaCycleError);
+    const tolerant = topologicalSort(nonNullableSchema);
+    expect(tolerant.order).toEqual(['broken']);
+    expect(tolerant.cycles).toEqual([['broken', 'broken']]);
+    expect(() =>
+      topologicalSort(nonNullableSchema, undefined, { strictCycles: true }),
+    ).toThrowError(SchemaCycleError);
   });
 
-  it('throws SchemaCycleError with cycle path on cross-table FK cycles', () => {
+  it('breaks multi-table nullable FK cycles cleanly without reporting a non-nullable cycle', () => {
+    const schema = makeSchema([
+      makeTable('organizations', [{ col: 'owner_id', target: 'users', nullable: true }]),
+      makeTable('users', [{ col: 'org_id', target: 'organizations', nullable: false }]),
+    ]);
+
+    const res = topologicalSort(schema);
+    expect(res.order).toEqual(['organizations', 'users']);
+    expect(res.cycles).toEqual([]);
+    expect(res.deferredFkEdges).toEqual([
+      {
+        table: 'organizations',
+        column: 'owner_id',
+        propertyName: 'owner_id',
+        targetTable: 'users',
+        nullable: true,
+      },
+    ]);
+  });
+
+  it('breaks non-nullable cross-table FK cycles deterministically and throws in strictCycles mode', () => {
     const schema = makeSchema([
       makeTable('a', [{ col: 'b_id', target: 'b' }]),
       makeTable('b', [{ col: 'a_id', target: 'a' }]),
     ]);
 
+    const tolerant = topologicalSort(schema);
+    expect(tolerant.order).toEqual(['a', 'b']);
+    expect(tolerant.cycles).toHaveLength(1);
+    expect(tolerant.cycles[0]?.[0]).toBe(tolerant.cycles[0]?.[tolerant.cycles[0].length - 1]);
+    expect(tolerant.cycles[0]).toContain('a');
+    expect(tolerant.cycles[0]).toContain('b');
+
     try {
-      topologicalSort(schema);
+      topologicalSort(schema, undefined, { strictCycles: true });
       expect.unreachable('Should have thrown SchemaCycleError');
     } catch (err) {
       expect(err).toBeInstanceOf(SchemaCycleError);

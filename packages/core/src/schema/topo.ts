@@ -6,13 +6,37 @@ export interface SelfReferenceEdge {
   readonly nullable: boolean;
 }
 
+export interface DeferredFkEdge {
+  readonly table: string;
+  readonly column: string;
+  readonly propertyName: string;
+  readonly targetTable: string;
+  readonly nullable: boolean;
+}
+
+export interface TopoSortOptions {
+  /**
+   * When true, throws `SchemaCycleError` on non-nullable FK cycles instead of
+   * breaking them deterministically and reporting them in `cycles`.
+   */
+  readonly strictCycles?: boolean;
+}
+
 export interface TopoSortResult {
-  /** Tables ordered so every parent table precedes its children. */
+  /** Tables ordered so every parent table precedes its children (with cycles broken deterministically). */
   readonly order: readonly string[];
   /** Tables grouped by topological depth level (0 = roots with no parents). */
   readonly levels: readonly (readonly string[])[];
-  /** Nullable self-referencing FKs deferred safely during ordering. */
+  /** Self-referencing FKs encountered on tables in the schema. */
   readonly selfReferences: readonly SelfReferenceEdge[];
+  /**
+   * FK edges deferred to break self-references or multi-table cycles.
+   * Nullable edges are inserted as `null` and patched via `updateBatch`;
+   * non-nullable cycle edges rely on pre-resolved deterministic PKs inside `runAtomic`.
+   */
+  readonly deferredFkEdges: readonly DeferredFkEdge[];
+  /** Non-nullable FK cycles broken deterministically (empty for acyclic & nullable-cycle schemas). */
+  readonly cycles: readonly (readonly string[])[];
 }
 
 export class SchemaCycleError extends Error {
@@ -25,21 +49,28 @@ export class SchemaCycleError extends Error {
   }
 }
 
+interface DirectedFkEdge {
+  readonly child: string;
+  readonly parent: string;
+  readonly column: string;
+  readonly propertyName: string;
+  readonly nullable: boolean;
+}
+
 function findCyclePath(
   nodes: readonly string[],
-  childrenByParent: ReadonlyMap<string, ReadonlySet<string>>,
+  activeEdges: readonly DirectedFkEdge[],
 ): readonly string[] {
-  // Build child -> parents adjacency so cycle prints in dependency direction (A -> B -> A)
+  const nodeSet = new Set(nodes);
   const parentsByChild = new Map<string, string[]>();
   for (const node of nodes) {
     parentsByChild.set(node, []);
   }
-  for (const [parent, children] of childrenByParent) {
-    if (!parentsByChild.has(parent)) continue;
-    for (const child of children) {
-      if (parentsByChild.has(child)) {
-        parentsByChild.get(child)?.push(parent);
-      }
+  for (const edge of activeEdges) {
+    if (!nodeSet.has(edge.child) || !nodeSet.has(edge.parent)) continue;
+    const list = parentsByChild.get(edge.child);
+    if (list && !list.includes(edge.parent)) {
+      list.push(edge.parent);
     }
   }
   for (const list of parentsByChild.values()) {
@@ -84,7 +115,9 @@ function findCyclePath(
 export function topologicalSort(
   schema: SchemaMeta,
   tableNames?: readonly string[],
+  options?: TopoSortOptions,
 ): TopoSortResult {
+  const strictCycles = options?.strictCycles ?? false;
   const selectedNames = tableNames
     ? Array.from(new Set(tableNames))
     : Array.from(schema.tables.keys());
@@ -96,22 +129,10 @@ export function topologicalSort(
     }
   }
 
-  const inDegree = new Map<string, number>();
-  const childrenByParent = new Map<string, Set<string>>();
   const selfReferences: SelfReferenceEdge[] = [];
-
-  for (const name of selectedNames) {
-    inDegree.set(name, 0);
-    childrenByParent.set(name, new Set());
-  }
-
-  const addDependency = (parent: string, child: string): void => {
-    if (!selectedSet.has(parent) || !selectedSet.has(child)) return;
-    const children = childrenByParent.get(parent);
-    if (!children || children.has(child)) return;
-    children.add(child);
-    inDegree.set(child, (inDegree.get(child) ?? 0) + 1);
-  };
+  const deferredFkEdges: DeferredFkEdge[] = [];
+  const cycles: (readonly string[])[] = [];
+  const activeEdges: DirectedFkEdge[] = [];
 
   for (const name of selectedNames) {
     const table = schema.tables.get(name);
@@ -123,58 +144,170 @@ export function topologicalSort(
       if (target === name) {
         selfReferences.push({ table: name, column: col.name, nullable: col.nullable });
         if (!col.nullable && !col.hasDefault) {
-          throw new SchemaCycleError([name, name]);
+          if (strictCycles) {
+            throw new SchemaCycleError([name, name]);
+          }
+          cycles.push([name, name]);
         }
+        deferredFkEdges.push({
+          table: name,
+          column: col.name,
+          propertyName: col.propertyName,
+          targetTable: target,
+          nullable: col.nullable,
+        });
         continue;
       }
-      addDependency(target, name);
+      if (selectedSet.has(target)) {
+        activeEdges.push({
+          child: name,
+          parent: target,
+          column: col.name,
+          propertyName: col.propertyName,
+          nullable: col.nullable,
+        });
+      }
     }
 
     for (const cfk of table.compositeForeignKeys ?? []) {
+      const anyNullable = cfk.columns.some((colName) => {
+        const col = table.columns.find((c) => c.name === colName || c.propertyName === colName);
+        return col?.nullable ?? false;
+      });
       if (cfk.targetTable === name) {
-        const anyNullable = cfk.columns.some((colName) => {
-          const col = table.columns.find((c) => c.name === colName || c.propertyName === colName);
-          return col?.nullable ?? false;
-        });
         for (const colName of cfk.columns) {
+          const col = table.columns.find((c) => c.name === colName || c.propertyName === colName);
           selfReferences.push({ table: name, column: colName, nullable: anyNullable });
+          deferredFkEdges.push({
+            table: name,
+            column: col?.name ?? colName,
+            propertyName: col?.propertyName ?? colName,
+            targetTable: name,
+            nullable: anyNullable,
+          });
         }
         if (!anyNullable) {
-          throw new SchemaCycleError([name, name]);
+          if (strictCycles) {
+            throw new SchemaCycleError([name, name]);
+          }
+          cycles.push([name, name]);
         }
         continue;
       }
-      addDependency(cfk.targetTable, name);
-    }
-  }
-
-  let currentLevel = selectedNames.filter((name) => (inDegree.get(name) ?? 0) === 0).sort();
-
-  const order: string[] = [];
-  const levels: string[][] = [];
-
-  while (currentLevel.length > 0) {
-    levels.push(currentLevel);
-    order.push(...currentLevel);
-
-    const nextLevel: string[] = [];
-    for (const parent of currentLevel) {
-      for (const child of childrenByParent.get(parent) ?? []) {
-        const nextDeg = (inDegree.get(child) ?? 1) - 1;
-        inDegree.set(child, nextDeg);
-        if (nextDeg === 0) {
-          nextLevel.push(child);
+      if (selectedSet.has(cfk.targetTable)) {
+        for (const colName of cfk.columns) {
+          const col = table.columns.find((c) => c.name === colName || c.propertyName === colName);
+          activeEdges.push({
+            child: name,
+            parent: cfk.targetTable,
+            column: col?.name ?? colName,
+            propertyName: col?.propertyName ?? colName,
+            nullable: anyNullable,
+          });
         }
       }
     }
-    nextLevel.sort();
-    currentLevel = nextLevel;
   }
 
-  if (order.length < selectedNames.length) {
-    const remaining = selectedNames.filter((name) => !order.includes(name));
-    throw new SchemaCycleError(findCyclePath(remaining, childrenByParent));
+  const remaining = new Set<string>(selectedNames);
+  const removedEdges = new Set<DirectedFkEdge>();
+  const order: string[] = [];
+  const levels: string[][] = [];
+
+  const getCurrentActiveEdges = (): DirectedFkEdge[] =>
+    activeEdges.filter(
+      (e) => !removedEdges.has(e) && remaining.has(e.child) && remaining.has(e.parent),
+    );
+
+  const computeInDegrees = (edges: readonly DirectedFkEdge[]): Map<string, number> => {
+    const deg = new Map<string, number>();
+    const parentsSeen = new Map<string, Set<string>>();
+    for (const name of remaining) {
+      deg.set(name, 0);
+      parentsSeen.set(name, new Set());
+    }
+    for (const edge of edges) {
+      const seen = parentsSeen.get(edge.child);
+      if (seen && !seen.has(edge.parent)) {
+        seen.add(edge.parent);
+        deg.set(edge.child, (deg.get(edge.child) ?? 0) + 1);
+      }
+    }
+    return deg;
+  };
+
+  while (remaining.size > 0) {
+    const currentEdges = getCurrentActiveEdges();
+    const inDegree = computeInDegrees(currentEdges);
+
+    const ready = Array.from(remaining)
+      .filter((name) => (inDegree.get(name) ?? 0) === 0)
+      .sort();
+
+    if (ready.length > 0) {
+      levels.push(ready);
+      order.push(...ready);
+      for (const name of ready) {
+        remaining.delete(name);
+      }
+      continue;
+    }
+
+    // Cycle detected among remaining tables!
+    // 1. Prefer breaking a nullable FK edge so standard ORM insert + updateBatch handles it cleanly.
+    const nullableCandidates = currentEdges
+      .filter((e) => e.nullable)
+      .sort(
+        (a, b) =>
+          a.child.localeCompare(b.child) ||
+          a.column.localeCompare(b.column) ||
+          a.parent.localeCompare(b.parent),
+      );
+
+    if (nullableCandidates.length > 0) {
+      const chosen = nullableCandidates[0] as DirectedFkEdge;
+      // Defer all nullable edges from chosen.child -> chosen.parent (handles multi-col FKs cleanly)
+      for (const edge of nullableCandidates) {
+        if (edge.child === chosen.child && edge.parent === chosen.parent) {
+          removedEdges.add(edge);
+          deferredFkEdges.push({
+            table: edge.child,
+            column: edge.column,
+            propertyName: edge.propertyName,
+            targetTable: edge.parent,
+            nullable: true,
+          });
+        }
+      }
+      continue;
+    }
+
+    // 2. Pure non-nullable cycle remains.
+    const cyclePath = findCyclePath(Array.from(remaining), currentEdges);
+    if (strictCycles) {
+      throw new SchemaCycleError(cyclePath);
+    }
+    cycles.push(cyclePath);
+
+    // Deterministically break incoming edges for the lexicographically first minimum-inDegree node in the cycle
+    const cycleNodeSet = new Set(cyclePath);
+    const chosenNode = Array.from(cycleNodeSet).sort(
+      (a, b) => (inDegree.get(a) ?? 0) - (inDegree.get(b) ?? 0) || a.localeCompare(b),
+    )[0] as string;
+
+    for (const edge of currentEdges) {
+      if (edge.child === chosenNode) {
+        removedEdges.add(edge);
+        deferredFkEdges.push({
+          table: edge.child,
+          column: edge.column,
+          propertyName: edge.propertyName,
+          targetTable: edge.parent,
+          nullable: false,
+        });
+      }
+    }
   }
 
-  return { order, levels, selfReferences };
+  return { order, levels, selfReferences, deferredFkEdges, cycles };
 }

@@ -262,6 +262,9 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
 
     const nodes: PlanNode[] = [];
     const groupStack: string[] = [];
+    const declaredGroupsByScope = new Map<string, Set<string>>();
+    const duplicateGroups: string[] = [];
+    const forEachScopeStack: string[] = [];
     let fillRemainingSpec: FillRemainingOptions | undefined;
     let refCounter = 0;
 
@@ -394,6 +397,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
       },
 
       forEach<TRow>(source: RowSource<TRow>, callback: (item: RowRef<TRow>) => void): void {
+        const forEachId = nextId('forEach');
         const itemRef: RowRef<TRow> = {
           [ROW_REF_SYMBOL]: true,
           id: nextId('item'),
@@ -402,10 +406,15 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
             : (source as RowsRef).tableName,
         };
         const parentNodesLen = nodes.length;
-        callback(itemRef);
+        forEachScopeStack.push(forEachId);
+        try {
+          callback(itemRef);
+        } finally {
+          forEachScopeStack.pop();
+        }
         const childNodes = nodes.splice(parentNodesLen);
         nodes.push({
-          id: nextId('forEach'),
+          id: forEachId,
           kind: 'forEach',
           source,
           itemRef,
@@ -415,6 +424,17 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
       },
 
       group<TResult = void>(name: string, callback: () => TResult): TResult {
+        const scopeKey = `${forEachScopeStack.join('>')}::${groupStack.join('/')}`;
+        let seen = declaredGroupsByScope.get(scopeKey);
+        if (!seen) {
+          seen = new Set<string>();
+          declaredGroupsByScope.set(scopeKey, seen);
+        }
+        if (seen.has(name)) {
+          duplicateGroups.push(groupStack.length > 0 ? `${groupStack.join('/')}/${name}` : name);
+        } else {
+          seen.add(name);
+        }
         groupStack.push(name);
         try {
           return callback();
@@ -446,6 +466,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
           isScenario,
           nodes,
           ...(fillRemainingSpec ? { fillRemaining: fillRemainingSpec } : {}),
+          ...(duplicateGroups.length > 0 ? { duplicateGroups } : {}),
         };
         const adapter = createDrizzleAdapterFromExtracted(db, extracted, limits, inTransaction);
         return executePlan(graph, extracted.schema, factories, adapter, {

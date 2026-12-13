@@ -1,9 +1,10 @@
-import type {
-  FindExistingOptions,
-  InsertBatchOptions,
-  OrmAdapter,
-  UpdateBatchOptions,
-  UpsertBatchOptions,
+import {
+  type FindExistingOptions,
+  type InsertBatchOptions,
+  type OrmAdapter,
+  topologicalSort,
+  type UpdateBatchOptions,
+  type UpsertBatchOptions,
 } from '@thulir/core';
 import { type AnyColumn, and, eq, getTableColumns, or, sql, type Table } from 'drizzle-orm';
 import {
@@ -144,6 +145,25 @@ export function createDrizzleAdapterFromExtracted(
     },
 
     async resetTables(reverseTableOrder: readonly string[]): Promise<void> {
+      const { deferredFkEdges } = topologicalSort(extracted.schema);
+      const nullableNullPatches = new Map<string, Record<string, null>>();
+      for (const edge of deferredFkEdges) {
+        if (!edge.nullable) continue;
+        let patch = nullableNullPatches.get(edge.table);
+        if (!patch) {
+          patch = {};
+          nullableNullPatches.set(edge.table, patch);
+        }
+        patch[edge.propertyName] = null;
+      }
+
+      // Clear nullable cyclic/self-ref FKs via ORM update before deleting rows
+      for (const [tableName, nullPatch] of nullableNullPatches) {
+        const table = extracted.tablesByName.get(tableName);
+        if (!table) continue;
+        await drizzleDb.update(table).set(nullPatch);
+      }
+
       for (const tableName of reverseTableOrder) {
         const table = extracted.tablesByName.get(tableName);
         if (!table) continue;

@@ -1,17 +1,30 @@
 import type { FactoryRegistry } from '../factory/types.ts';
 import { topologicalSort } from '../schema/topo.ts';
-import type { SchemaMeta, TableMeta } from '../schema/types.ts';
-import { deriveCountSeed, type SeedValue } from '../seed/hash.ts';
-import { resolveCount } from '../seed/prng.ts';
+import type { ColumnMeta, SchemaMeta, TableMeta } from '../schema/types.ts';
 import {
+  deriveCellSeed,
+  deriveConnectSeed,
+  deriveCountSeed,
+  type SeedValue,
+} from '../seed/hash.ts';
+import { createPrng, pickDeterministic, resolveCount } from '../seed/prng.ts';
+import {
+  type ConnectPlanNode,
   type ExpandedPlan,
   type ExpandedRowEdge,
   type ExpandedRowSpec,
   type ExpandedTableBatch,
   type FillRemainingSpec,
+  type ForEachPlanNode,
+  PICK_FROM_SYMBOL,
+  type PickFromRef,
   type PlanNode,
   ROW_REF_SYMBOL,
+  type RowPlanNode,
   type RowRef,
+  type RowSource,
+  type RowsRef,
+  type UpsertManyPlanNode,
   type ValidationIssue,
 } from './types.ts';
 
@@ -20,57 +33,63 @@ export interface PlanGraph {
   readonly isScenario: boolean;
   readonly nodes: readonly PlanNode[];
   readonly fillRemaining?: FillRemainingSpec;
+  readonly duplicateGroups?: readonly string[];
+}
+
+interface ScopedAncestor {
+  readonly tableName: string;
+  readonly rowId: string;
+  readonly rowPath: string;
 }
 
 function isRowRef(value: unknown): value is RowRef {
   return typeof value === 'object' && value !== null && ROW_REF_SYMBOL in value;
 }
 
-function findColumnByPropOrSqlName(table: TableMeta, key: string) {
+function isPickFromRef(value: unknown): value is PickFromRef {
+  return typeof value === 'object' && value !== null && PICK_FROM_SYMBOL in value;
+}
+
+function findColumnByPropOrSqlName(table: TableMeta, key: string): ColumnMeta | undefined {
   return table.columns.find((c) => c.propertyName === key || c.name === key);
 }
 
-export function validatePlan(graph: PlanGraph, schema: SchemaMeta): readonly ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-
-  for (const node of graph.nodes) {
-    if (node.kind === 'add' || node.kind === 'addMany' || node.kind === 'upsert') {
-      if (!schema.tables.has(node.tableName)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNKNOWN_TABLE',
-          message: `Unknown table "${node.tableName}" in plan`,
-        });
-      }
-    } else if (node.kind === 'upsertMany') {
-      if (!schema.tables.has(node.tableName)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNKNOWN_TABLE',
-          message: `Unknown table "${node.tableName}" in upsertMany`,
-        });
-      }
-    } else if (node.kind === 'connect') {
-      if (!schema.tables.has(node.joinTableName)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNKNOWN_TABLE',
-          message: `Unknown join table "${node.joinTableName}" in connect`,
-        });
-      }
-    }
+function getRowSourceRefs(source: RowSource): readonly (RowRef | RowsRef)[] {
+  if (Array.isArray(source)) {
+    return source as readonly (RowRef | RowsRef)[];
   }
-
-  return issues;
+  return [source as RowsRef];
 }
 
-export function synthesizeAutoParents(
-  graph: PlanGraph,
-  _schema: SchemaMeta,
-  _factories: FactoryRegistry,
-): PlanGraph {
-  // Full auto-parent chain synthesis is implemented in Phase 3.
-  return graph;
+function getRowSourceTableName(
+  source: RowSource,
+  declaredRefTables?: ReadonlyMap<string, string>,
+): string | undefined {
+  const refs = getRowSourceRefs(source);
+  for (const ref of refs) {
+    const tbl = ref.tableName || declaredRefTables?.get(ref.id);
+    if (tbl) return tbl;
+  }
+  return undefined;
+}
+
+function hasExplicitColumnOverride(
+  table: TableMeta,
+  overrides: Readonly<Record<string, unknown>> | undefined,
+  col: ColumnMeta,
+): boolean {
+  if (!overrides) return false;
+  if (col.propertyName in overrides || col.name in overrides) {
+    return true;
+  }
+  // Check normalized lookup in case override key matches either form
+  for (const key of Object.keys(overrides)) {
+    const matched = findColumnByPropOrSqlName(table, key);
+    if (matched && matched.propertyName === col.propertyName) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildRowAnchorSegment(
@@ -99,35 +118,543 @@ function buildRowAnchorSegment(
   return undefined;
 }
 
-function extractEdgesFromOverrides(
-  table: TableMeta,
-  overrides: Readonly<Record<string, unknown>>,
-  rowIdsByRefId: ReadonlyMap<string, readonly string[]>,
-): { edges: ExpandedRowEdge[]; cleanedOverrides: Record<string, unknown> } {
-  const edges: ExpandedRowEdge[] = [];
-  const cleanedOverrides: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(overrides)) {
-    if (isRowRef(value)) {
-      const col = findColumnByPropOrSqlName(table, key);
-      const targetRowIds = rowIdsByRefId.get(value.id);
-      const targetRowId = targetRowIds?.[0];
-      if (!targetRowId) {
-        throw new Error(
-          `RowRef "${value.id}" (table "${value.tableName}") referenced by "${table.name}.${key}" was not declared before use`,
-        );
+function resolveConnectFkColumns(
+  joinTable: TableMeta,
+  leftTableName: string | undefined,
+  rightTableName: string | undefined,
+  explicitLeftCol?: string,
+  explicitRightCol?: string,
+): { leftCol?: ColumnMeta; rightCol?: ColumnMeta; error?: string } {
+  const findFkSide = (
+    sideLabel: 'left' | 'right',
+    targetTable: string | undefined,
+    explicitColName?: string,
+  ): { col?: ColumnMeta; error?: string } => {
+    if (explicitColName) {
+      const col = findColumnByPropOrSqlName(joinTable, explicitColName);
+      if (!col) {
+        return {
+          error: `connect("${joinTable.name}") ${sideLabel}Column "${explicitColName}" does not exist on table "${joinTable.name}"`,
+        };
       }
-      edges.push({
-        fkColumn: col?.propertyName ?? key,
-        targetTable: col?.foreignKey?.targetTable ?? value.tableName,
-        targetRowId,
+      if (col.foreignKey && targetTable && col.foreignKey.targetTable !== targetTable) {
+        return {
+          error: `connect("${joinTable.name}") ${sideLabel}Column "${col.propertyName}" references "${col.foreignKey.targetTable}", expected "${targetTable}"`,
+        };
+      }
+      return { col };
+    }
+
+    if (!targetTable) {
+      return {
+        error: `connect("${joinTable.name}") could not infer ${sideLabel} table from empty RowSource`,
+      };
+    }
+
+    const matching = joinTable.columns.filter((c) => c.foreignKey?.targetTable === targetTable);
+    if (matching.length === 0) {
+      return {
+        error: `connect("${joinTable.name}") found no foreign key referencing "${targetTable}"`,
+      };
+    }
+    if (matching.length > 1) {
+      const cols = matching.map((c) => c.propertyName).join(', ');
+      return {
+        error: `connect("${joinTable.name}") has multiple foreign keys referencing "${targetTable}" (${cols}). Pass ${sideLabel}Column to disambiguate.`,
+      };
+    }
+    return { col: matching[0] };
+  };
+
+  if (
+    leftTableName &&
+    rightTableName &&
+    leftTableName === rightTableName &&
+    (!explicitLeftCol || !explicitRightCol)
+  ) {
+    return {
+      error: `connect("${joinTable.name}") connects "${leftTableName}" to itself; pass both leftColumn and rightColumn to disambiguate.`,
+    };
+  }
+
+  const leftRes = findFkSide('left', leftTableName, explicitLeftCol);
+  if (leftRes.error) return { error: leftRes.error };
+
+  const rightRes = findFkSide('right', rightTableName, explicitRightCol);
+  if (rightRes.error) return { error: rightRes.error };
+
+  if (leftRes.col && rightRes.col && leftRes.col.propertyName === rightRes.col.propertyName) {
+    return {
+      error: `connect("${joinTable.name}") resolved both left and right sides to the same column "${leftRes.col.propertyName}"`,
+    };
+  }
+
+  return { leftCol: leftRes.col, rightCol: rightRes.col };
+}
+
+export function validatePlan(graph: PlanGraph, schema: SchemaMeta): readonly ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const activeTables = new Set<string>();
+
+  if (graph.duplicateGroups && graph.duplicateGroups.length > 0) {
+    for (const dup of graph.duplicateGroups) {
+      issues.push({
+        severity: 'error',
+        code: 'DUPLICATE_GROUP',
+        message: `Duplicate group name "${dup}" in the same scope`,
       });
-    } else {
-      cleanedOverrides[key] = value;
     }
   }
 
-  return { edges, cleanedOverrides };
+  const validateOverrides = (
+    table: TableMeta,
+    overrides: Readonly<Record<string, unknown>> | undefined,
+    declaredRefs: ReadonlyMap<string, string>,
+    ancestorTables: readonly string[],
+  ): void => {
+    if (overrides) {
+      for (const [key, value] of Object.entries(overrides)) {
+        const col = findColumnByPropOrSqlName(table, key);
+        if (isRowRef(value)) {
+          const refTable = declaredRefs.get(value.id);
+          if (!refTable) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_FK_REF',
+              message: `RowRef "${value.id}" (table "${value.tableName}") referenced by "${table.name}.${key}" was not declared in scope before use`,
+            });
+          } else if (col?.foreignKey && col.foreignKey.targetTable !== refTable) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_FK_REF',
+              message: `Column "${table.name}.${col.propertyName}" references "${col.foreignKey.targetTable}", but received RowRef for "${refTable}"`,
+            });
+          }
+        } else if (isPickFromRef(value)) {
+          const refs = getRowSourceRefs(value.source);
+          if (refs.length === 0) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_FK_REF',
+              message: `plan.pickFrom() passed to "${table.name}.${key}" has an empty source`,
+            });
+          } else {
+            for (const ref of refs) {
+              const refTable = declaredRefs.get(ref.id);
+              if (!refTable) {
+                issues.push({
+                  severity: 'error',
+                  code: 'INVALID_FK_REF',
+                  message: `plan.pickFrom() source "${ref.id}" referenced by "${table.name}.${key}" was not declared in scope before use`,
+                });
+              } else if (col?.foreignKey && col.foreignKey.targetTable !== refTable) {
+                issues.push({
+                  severity: 'error',
+                  code: 'INVALID_FK_REF',
+                  message: `Column "${table.name}.${col.propertyName}" references "${col.foreignKey.targetTable}", but pickFrom() yields rows of "${refTable}"`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Check ambiguous scoped FK inheritance (2+ FKs targeting the same in-scope ancestor table, none bound)
+    const checkedAncestors = new Set<string>();
+    for (const ancTable of ancestorTables) {
+      if (ancTable === table.name || checkedAncestors.has(ancTable)) continue;
+      checkedAncestors.add(ancTable);
+
+      const matchingFks = table.columns.filter((c) => c.foreignKey?.targetTable === ancTable);
+      if (matchingFks.length > 1) {
+        const anyBound = matchingFks.some((c) => hasExplicitColumnOverride(table, overrides, c));
+        if (!anyBound) {
+          const fkNames = matchingFks.map((c) => c.propertyName).join(', ');
+          issues.push({
+            severity: 'error',
+            code: 'AMBIGUOUS_SCOPED_FK',
+            message: `Table "${table.name}" has multiple foreign keys (${fkNames}) targeting in-scope table "${ancTable}". Explicitly bind at least one column.`,
+          });
+        }
+      }
+    }
+  };
+
+  const validateNodes = (
+    nodes: readonly PlanNode[],
+    declaredRefs: Map<string, string>,
+    ancestorTables: readonly string[],
+    scopeGroupDepth: number,
+  ): void => {
+    const unanchoredCohorts = new Map<string, number>();
+    const closedGroupPaths = new Set<string>();
+    let lastGroupKey = '';
+
+    for (const node of nodes) {
+      const relGroupKey = node.groupPath.slice(scopeGroupDepth).join('/');
+      if (relGroupKey && relGroupKey !== lastGroupKey) {
+        if (closedGroupPaths.has(relGroupKey)) {
+          issues.push({
+            severity: 'error',
+            code: 'DUPLICATE_GROUP',
+            message: `Duplicate group name "${relGroupKey}" in the same scope`,
+          });
+        }
+        if (lastGroupKey) {
+          closedGroupPaths.add(lastGroupKey);
+        }
+      } else if (!relGroupKey && lastGroupKey) {
+        closedGroupPaths.add(lastGroupKey);
+      }
+      lastGroupKey = relGroupKey;
+
+      if (node.kind === 'add' || node.kind === 'addMany' || node.kind === 'upsert') {
+        const table = schema.tables.get(node.tableName);
+        if (!table) {
+          issues.push({
+            severity: 'error',
+            code: 'UNKNOWN_TABLE',
+            message: `Unknown table "${node.tableName}" in plan`,
+          });
+          continue;
+        }
+        activeTables.add(table.name);
+
+        let effectiveAncestors = ancestorTables;
+        if (node.kind === 'addMany' && node.forEachSource) {
+          const srcRefs = getRowSourceRefs(node.forEachSource);
+          for (const ref of srcRefs) {
+            if (!declaredRefs.has(ref.id)) {
+              issues.push({
+                severity: 'error',
+                code: 'INVALID_FK_REF',
+                message: `forEach source "${ref.id}" in addMany("${node.tableName}") was not declared before use`,
+              });
+            }
+          }
+          const srcTable = getRowSourceTableName(node.forEachSource, declaredRefs);
+          if (srcTable) {
+            effectiveAncestors = [...ancestorTables, srcTable];
+          }
+        }
+
+        validateOverrides(table, node.overrides, declaredRefs, effectiveAncestors);
+
+        if (graph.isScenario && !node.autoSynthesized) {
+          const isAnchored =
+            node.kind !== 'addMany' &&
+            buildRowAnchorSegment(table, node.overrides ?? {}, node.factory?.matchBy) !== undefined;
+          if (!isAnchored) {
+            const cohortKey = `${relGroupKey}::${node.tableName}`;
+            const count = (unanchoredCohorts.get(cohortKey) ?? 0) + 1;
+            unanchoredCohorts.set(cohortKey, count);
+            if (count === 2) {
+              issues.push({
+                severity: 'error',
+                code: 'UNGROUPED_SIBLING_COHORTS',
+                message: `Multiple unanchored sibling cohorts target "${node.tableName}" in the same scope${relGroupKey ? ` (group "${relGroupKey}")` : ''}. Wrap cohorts in plan.group('name', () => ...) for git-merge determinism.`,
+              });
+            }
+          }
+        }
+
+        declaredRefs.set(node.id, table.name);
+      } else if (node.kind === 'upsertMany') {
+        const table = schema.tables.get(node.tableName);
+        if (!table) {
+          issues.push({
+            severity: 'error',
+            code: 'UNKNOWN_TABLE',
+            message: `Unknown table "${node.tableName}" in upsertMany`,
+          });
+          continue;
+        }
+        activeTables.add(table.name);
+        for (const row of node.rows) {
+          validateOverrides(table, row, declaredRefs, ancestorTables);
+        }
+        declaredRefs.set(node.id, table.name);
+      } else if (node.kind === 'connect') {
+        const joinTable = schema.tables.get(node.joinTableName);
+        if (!joinTable) {
+          issues.push({
+            severity: 'error',
+            code: 'UNKNOWN_TABLE',
+            message: `Unknown join table "${node.joinTableName}" in connect`,
+          });
+          continue;
+        }
+        activeTables.add(joinTable.name);
+
+        const leftRefs = getRowSourceRefs(node.left);
+        const rightRefs = getRowSourceRefs(node.right);
+        if (leftRefs.length === 0 || rightRefs.length === 0) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_CONNECT',
+            message: `connect("${node.joinTableName}") requires non-empty left and right RowSources`,
+          });
+        }
+
+        for (const ref of [...leftRefs, ...rightRefs]) {
+          if (!declaredRefs.has(ref.id)) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_CONNECT',
+              message: `connect("${node.joinTableName}") references undeclared handle "${ref.id}"`,
+            });
+          }
+        }
+
+        const leftTable = getRowSourceTableName(node.left, declaredRefs);
+        const rightTable = getRowSourceTableName(node.right, declaredRefs);
+        const fkRes = resolveConnectFkColumns(
+          joinTable,
+          leftTable,
+          rightTable,
+          node.leftFkColumn,
+          node.rightFkColumn,
+        );
+        if (fkRes.error) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_CONNECT',
+            message: fkRes.error,
+          });
+        }
+
+        validateOverrides(joinTable, node.overrides, declaredRefs, ancestorTables);
+        declaredRefs.set(node.id, joinTable.name);
+      } else if (node.kind === 'forEach') {
+        const srcRefs = getRowSourceRefs(node.source);
+        for (const ref of srcRefs) {
+          if (!declaredRefs.has(ref.id)) {
+            issues.push({
+              severity: 'error',
+              code: 'INVALID_FK_REF',
+              message: `forEach source handle "${ref.id}" was not declared before use`,
+            });
+          }
+        }
+
+        const srcTable = getRowSourceTableName(node.source, declaredRefs) ?? node.itemRef.tableName;
+        const childDeclared = new Map(declaredRefs);
+        if (srcTable) {
+          childDeclared.set(node.itemRef.id, srcTable);
+        }
+        const childAncestors = srcTable ? [...ancestorTables, srcTable] : ancestorTables;
+        validateNodes(node.children, childDeclared, childAncestors, node.groupPath.length);
+      }
+    }
+  };
+
+  validateNodes(graph.nodes, new Map(), [], 0);
+
+  if (graph.fillRemaining) {
+    for (const tableName of schema.tables.keys()) {
+      activeTables.add(tableName);
+    }
+  }
+
+  if (activeTables.size > 0) {
+    const topo = topologicalSort(schema, Array.from(activeTables));
+    for (const cycle of topo.cycles) {
+      issues.push({
+        severity: 'warning',
+        code: 'SCHEMA_CYCLE',
+        message: `Non-nullable circular FK dependency detected (${cycle.join(' -> ')}). Requires DEFERRABLE constraints or ORM-level cycle handling.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+function collectMentionedTables(nodes: readonly PlanNode[], out: Set<string>): void {
+  for (const node of nodes) {
+    if (node.kind === 'add' || node.kind === 'addMany' || node.kind === 'upsert') {
+      out.add(node.tableName);
+    } else if (node.kind === 'upsertMany') {
+      out.add(node.tableName);
+    } else if (node.kind === 'connect') {
+      out.add(node.joinTableName);
+    } else if (node.kind === 'forEach') {
+      collectMentionedTables(node.children, out);
+    }
+  }
+}
+
+export function synthesizeAutoParents(
+  graph: PlanGraph,
+  schema: SchemaMeta,
+  factories: FactoryRegistry,
+): PlanGraph {
+  const workingNodes: PlanNode[] = [...graph.nodes];
+
+  // 1. Apply opt-in fillRemaining for any unmentioned schema tables first
+  if (graph.fillRemaining) {
+    const mentioned = new Set<string>();
+    collectMentionedTables(workingNodes, mentioned);
+    const missing = Array.from(schema.tables.keys()).filter((t) => !mentioned.has(t));
+    if (missing.length > 0) {
+      const { order } = topologicalSort(schema, missing);
+      for (const tableName of order) {
+        workingNodes.push({
+          id: `$fill_${tableName}`,
+          kind: 'addMany',
+          tableName,
+          factory: factories.get(tableName),
+          count: graph.fillRemaining.count,
+          groupPath: ['$fillRemaining'],
+          autoSynthesized: true,
+        });
+      }
+    }
+  }
+
+  // 2. Synthesize minimal deduplicated parent chains for missing required FKs
+  const autoParentNodes = new Map<string, RowPlanNode>();
+  const autoParentOrder: string[] = [];
+  const visitingAuto = new Set<string>();
+
+  const ensureAutoParent = (tableName: string): RowRef => {
+    const existing = autoParentNodes.get(tableName);
+    if (existing) {
+      return { [ROW_REF_SYMBOL]: true, id: existing.id, tableName };
+    }
+
+    const id = `$auto_${tableName}`;
+    const ref: RowRef = { [ROW_REF_SYMBOL]: true, id, tableName };
+    if (visitingAuto.has(tableName)) {
+      return ref;
+    }
+
+    visitingAuto.add(tableName);
+    const table = schema.tables.get(tableName);
+    const overrides: Record<string, unknown> = {};
+
+    if (table) {
+      for (const col of table.columns) {
+        if (
+          col.foreignKey &&
+          !col.nullable &&
+          !col.hasDefault &&
+          col.foreignKey.targetTable !== tableName &&
+          schema.tables.has(col.foreignKey.targetTable)
+        ) {
+          overrides[col.propertyName] = ensureAutoParent(col.foreignKey.targetTable);
+        }
+      }
+    }
+
+    const node: RowPlanNode = {
+      id,
+      kind: 'add',
+      tableName,
+      factory: factories.get(tableName),
+      count: 1,
+      groupPath: ['$autoParent'],
+      overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+      autoSynthesized: true,
+    };
+    autoParentNodes.set(tableName, node);
+    autoParentOrder.push(tableName);
+    visitingAuto.delete(tableName);
+    return ref;
+  };
+
+  const canInheritFromAncestors = (
+    table: TableMeta,
+    col: ColumnMeta,
+    ancestorTables: readonly string[],
+  ): boolean => {
+    if (!col.foreignKey) return false;
+    const target = col.foreignKey.targetTable;
+    if (!ancestorTables.includes(target)) return false;
+    // Only unambiguously inheritable if this is the sole FK to `target`
+    const fksToTarget = table.columns.filter((c) => c.foreignKey?.targetTable === target);
+    return fksToTarget.length === 1;
+  };
+
+  const patchOverrides = (
+    table: TableMeta,
+    overrides: Readonly<Record<string, unknown>> | undefined,
+    ancestorTables: readonly string[],
+  ): Readonly<Record<string, unknown>> | undefined => {
+    let patched: Record<string, unknown> | undefined;
+
+    for (const col of table.columns) {
+      if (!col.foreignKey || col.nullable || col.hasDefault) continue;
+      if (col.foreignKey.targetTable === table.name) continue;
+      if (!schema.tables.has(col.foreignKey.targetTable)) continue;
+      if (hasExplicitColumnOverride(table, overrides, col)) continue;
+      if (canInheritFromAncestors(table, col, ancestorTables)) continue;
+
+      if (!patched) {
+        patched = { ...(overrides ?? {}) };
+      }
+      patched[col.propertyName] = ensureAutoParent(col.foreignKey.targetTable);
+    }
+
+    return patched ?? overrides;
+  };
+
+  const transformNodes = (
+    nodes: readonly PlanNode[],
+    ancestorTables: readonly string[],
+  ): PlanNode[] => {
+    return nodes.map((node) => {
+      if (node.kind === 'add' || node.kind === 'addMany' || node.kind === 'upsert') {
+        const table = schema.tables.get(node.tableName);
+        if (!table) return node;
+        let effectiveAncestors = ancestorTables;
+        if (node.kind === 'addMany' && node.forEachSource) {
+          const srcTable = getRowSourceTableName(node.forEachSource);
+          if (srcTable) {
+            effectiveAncestors = [...ancestorTables, srcTable];
+          }
+        }
+        const nextOverrides = patchOverrides(table, node.overrides, effectiveAncestors);
+        return nextOverrides === node.overrides ? node : { ...node, overrides: nextOverrides };
+      }
+
+      if (node.kind === 'upsertMany') {
+        const table = schema.tables.get(node.tableName);
+        if (!table) return node;
+        let changed = false;
+        const nextRows = node.rows.map((row) => {
+          const next = patchOverrides(table, row, ancestorTables);
+          if (next !== row) changed = true;
+          return next ?? row;
+        });
+        return changed ? { ...node, rows: nextRows } : node;
+      }
+
+      if (node.kind === 'forEach') {
+        const srcTable = getRowSourceTableName(node.source) ?? node.itemRef.tableName;
+        const childAncestors = srcTable ? [...ancestorTables, srcTable] : ancestorTables;
+        const nextChildren = transformNodes(node.children, childAncestors);
+        return { ...node, children: nextChildren };
+      }
+
+      return node;
+    });
+  };
+
+  const transformed = transformNodes(workingNodes, []);
+  if (autoParentOrder.length === 0 && !graph.fillRemaining) {
+    return graph;
+  }
+
+  const synthesizedPrefix = autoParentOrder
+    .map((t) => autoParentNodes.get(t))
+    .filter((n): n is RowPlanNode => n !== undefined);
+
+  return {
+    ...graph,
+    nodes: [...synthesizedPrefix, ...transformed],
+  };
 }
 
 export function expandPlan(
@@ -136,19 +663,37 @@ export function expandPlan(
   factories: FactoryRegistry,
 ): ExpandedPlan {
   const rowsById = new Map<string, ExpandedRowSpec>();
-  const rowIdsByRefId = new Map<string, string[]>();
+  const globalRowIdsByRefId = new Map<string, string[]>();
   const rowsByTable = new Map<string, ExpandedRowSpec[]>();
   const unanchoredCallCounter = new Map<string, number>();
+  const existingJoinPairs = new Set<string>();
 
   let rowSeq = 0;
   const nextRowId = (tableName: string): string => `${tableName}:${rowSeq++}`;
 
+  const recordJoinPairKeys = (tableName: string, edges: readonly ExpandedRowEdge[]): void => {
+    if (edges.length < 2) return;
+    for (let i = 0; i < edges.length; i++) {
+      for (let j = i + 1; j < edges.length; j++) {
+        const a = edges[i];
+        const b = edges[j];
+        if (!a || !b) continue;
+        existingJoinPairs.add(
+          `${tableName}::${a.fkColumn}=${a.targetRowId}::${b.fkColumn}=${b.targetRowId}`,
+        );
+        existingJoinPairs.add(
+          `${tableName}::${b.fkColumn}=${b.targetRowId}::${a.fkColumn}=${a.targetRowId}`,
+        );
+      }
+    }
+  };
+
   const pushRow = (spec: ExpandedRowSpec): void => {
     rowsById.set(spec.rowId, spec);
-    let refList = rowIdsByRefId.get(spec.refId);
+    let refList = globalRowIdsByRefId.get(spec.refId);
     if (!refList) {
       refList = [];
-      rowIdsByRefId.set(spec.refId, refList);
+      globalRowIdsByRefId.set(spec.refId, refList);
     }
     refList.push(spec.rowId);
 
@@ -158,107 +703,457 @@ export function expandPlan(
       rowsByTable.set(spec.tableName, tableList);
     }
     tableList.push(spec);
+
+    recordJoinPairKeys(spec.tableName, spec.edges);
   };
 
-  for (const node of graph.nodes) {
-    if (node.kind === 'add' || node.kind === 'addMany' || node.kind === 'upsert') {
-      const table = schema.tables.get(node.tableName);
-      if (!table) {
-        throw new Error(`Unknown table "${node.tableName}" in plan`);
+  const resolveRefRowIds = (
+    refId: string,
+    scopeRowIds: ReadonlyMap<string, readonly string[]>,
+  ): readonly string[] | undefined => {
+    return scopeRowIds.get(refId) ?? globalRowIdsByRefId.get(refId);
+  };
+
+  const resolveSourceRowIds = (
+    source: RowSource,
+    scopeRowIds: ReadonlyMap<string, readonly string[]>,
+  ): readonly string[] => {
+    const result: string[] = [];
+    for (const ref of getRowSourceRefs(source)) {
+      const ids = resolveRefRowIds(ref.id, scopeRowIds);
+      if (!ids) {
+        throw new Error(
+          `Handle "${ref.id}" (table "${ref.tableName}") was not declared before use`,
+        );
       }
+      result.push(...ids);
+    }
+    return result;
+  };
 
-      const factory = node.factory ?? factories.get(node.tableName);
-      const groupPrefix = node.groupPath.length > 0 ? `${node.groupPath.join('/')}/` : '';
-      const countSeed = deriveCountSeed({
-        rootSeed: graph.rootSeed,
-        parentPath: groupPrefix || '$root',
-        childTable: node.tableName,
-        group: node.groupPath.join('/') || undefined,
-      });
-      const count = node.kind === 'addMany' ? resolveCount(node.count, countSeed) : 1;
-      const overrides = node.overrides ?? {};
+  const buildRowEdgesAndOverrides = (
+    table: TableMeta,
+    overrides: Readonly<Record<string, unknown>>,
+    rowPath: string,
+    tableSalt: SeedValue | undefined,
+    scopeRowIds: ReadonlyMap<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+    extraEdges?: readonly ExpandedRowEdge[],
+  ): { edges: ExpandedRowEdge[]; cleanedOverrides: Record<string, unknown> } => {
+    const edges: ExpandedRowEdge[] = extraEdges ? [...extraEdges] : [];
+    const boundFkProps = new Set<string>(edges.map((e) => e.fkColumn));
+    const cleanedOverrides: Record<string, unknown> = {};
 
-      // Track sequential cohort index for unanchored sibling calls (test plans & multiple adds)
-      const anchor =
-        count === 1 ? buildRowAnchorSegment(table, overrides, factory?.matchBy) : undefined;
-      const scopeKey = `${groupPrefix}${node.tableName}`;
-      const cohortOffset = anchor ? 0 : (unanchoredCallCounter.get(scopeKey) ?? 0);
-      if (!anchor) {
-        unanchoredCallCounter.set(scopeKey, cohortOffset + count);
+    for (const [key, value] of Object.entries(overrides)) {
+      const col = findColumnByPropOrSqlName(table, key);
+      const colProp = col?.propertyName ?? key;
+
+      if (isRowRef(value)) {
+        const targetIds = resolveRefRowIds(value.id, scopeRowIds);
+        const targetRowId = targetIds?.[0];
+        if (!targetRowId) {
+          throw new Error(
+            `RowRef "${value.id}" (table "${value.tableName}") referenced by "${table.name}.${key}" was not declared before use`,
+          );
+        }
+        edges.push({
+          fkColumn: colProp,
+          targetTable: col?.foreignKey?.targetTable ?? value.tableName,
+          targetRowId,
+        });
+        boundFkProps.add(colProp);
+      } else if (isPickFromRef(value)) {
+        const candidates = resolveSourceRowIds(value.source, scopeRowIds);
+        if (candidates.length === 0) {
+          throw new Error(
+            `plan.pickFrom() source for "${table.name}.${colProp}" resolved to 0 rows`,
+          );
+        }
+        const pickSeed = deriveCellSeed({
+          rootSeed: graph.rootSeed,
+          rowPath,
+          table: table.name,
+          column: col?.name ?? key,
+          tableSalt,
+        });
+        const targetRowId = pickDeterministic(candidates, pickSeed);
+        const targetSpec = rowsById.get(targetRowId);
+        edges.push({
+          fkColumn: colProp,
+          targetTable: col?.foreignKey?.targetTable ?? targetSpec?.tableName ?? '',
+          targetRowId,
+        });
+        boundFkProps.add(colProp);
+      } else {
+        cleanedOverrides[key] = value;
+        boundFkProps.add(colProp);
       }
+    }
 
-      const { edges, cleanedOverrides } = extractEdgesFromOverrides(
+    // Scoped FK inheritance from innermost to outermost ancestor
+    const handledAncestorTables = new Set<string>();
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+      const anc = ancestors[i];
+      if (!anc || anc.tableName === table.name || handledAncestorTables.has(anc.tableName)) {
+        continue;
+      }
+      handledAncestorTables.add(anc.tableName);
+
+      const matchingFks = table.columns.filter((c) => c.foreignKey?.targetTable === anc.tableName);
+      if (matchingFks.length === 1) {
+        const fkCol = matchingFks[0] as ColumnMeta;
+        if (!boundFkProps.has(fkCol.propertyName)) {
+          edges.push({
+            fkColumn: fkCol.propertyName,
+            targetTable: anc.tableName,
+            targetRowId: anc.rowId,
+          });
+          boundFkProps.add(fkCol.propertyName);
+        }
+      } else if (matchingFks.length > 1) {
+        const anyBound = matchingFks.some((c) => boundFkProps.has(c.propertyName));
+        if (!anyBound) {
+          const fkNames = matchingFks.map((c) => c.propertyName).join(', ');
+          throw new Error(
+            `Ambiguous scoped FK on "${table.name}": multiple columns (${fkNames}) reference in-scope table "${anc.tableName}". Explicitly bind the intended column.`,
+          );
+        }
+      }
+    }
+
+    return { edges, cleanedOverrides };
+  };
+
+  const expandRowNode = (
+    node: RowPlanNode,
+    scopeRowIds: Map<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+    parentPathPrefix: string,
+    scopeGroupDepth: number,
+  ): void => {
+    const table = schema.tables.get(node.tableName);
+    if (!table) {
+      throw new Error(`Unknown table "${node.tableName}" in plan`);
+    }
+
+    const factory = node.factory ?? factories.get(node.tableName);
+    const relGroupSegments = node.groupPath.slice(scopeGroupDepth);
+    const relGroupPrefix = relGroupSegments.length > 0 ? `${relGroupSegments.join('/')}/` : '';
+    const basePrefix = `${parentPathPrefix}${relGroupPrefix}`;
+    const countSeed = deriveCountSeed({
+      rootSeed: graph.rootSeed,
+      parentPath: basePrefix || '$root',
+      childTable: node.tableName,
+      group: node.groupPath.join('/') || undefined,
+    });
+    const count = node.kind === 'addMany' ? resolveCount(node.count, countSeed) : 1;
+    const overrides = node.overrides ?? {};
+
+    const anchor =
+      count === 1 ? buildRowAnchorSegment(table, overrides, factory?.matchBy) : undefined;
+    const scopeKey = `${basePrefix}${node.tableName}`;
+    const cohortOffset = anchor ? 0 : (unanchoredCallCounter.get(scopeKey) ?? 0);
+    if (!anchor) {
+      unanchoredCallCounter.set(scopeKey, cohortOffset + count);
+    }
+
+    const createdIds: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const rowPath = anchor
+        ? `${basePrefix}${anchor}`
+        : `${basePrefix}${node.tableName}/#${cohortOffset + i}`;
+
+      const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
         table,
         overrides,
-        rowIdsByRefId,
+        rowPath,
+        factory?.seed,
+        scopeRowIds,
+        ancestors,
       );
 
-      for (let i = 0; i < count; i++) {
-        const rowPath = anchor
-          ? `${groupPrefix}${anchor}`
-          : `${groupPrefix}${node.tableName}/#${cohortOffset + i}`;
+      const rowId = nextRowId(node.tableName);
+      createdIds.push(rowId);
+      pushRow({
+        rowId,
+        refId: node.id,
+        tableName: node.tableName,
+        rowPath,
+        index: i,
+        kind: node.kind,
+        factory,
+        overrides: cleanedOverrides,
+        edges,
+        upsertTargetColumns: node.upsertTargetColumns,
+      });
+    }
 
-        pushRow({
-          rowId: nextRowId(node.tableName),
-          refId: node.id,
-          tableName: node.tableName,
+    scopeRowIds.set(node.id, createdIds);
+  };
+
+  const expandUpsertManyNode = (
+    node: UpsertManyPlanNode,
+    scopeRowIds: Map<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+    parentPathPrefix: string,
+    scopeGroupDepth: number,
+  ): void => {
+    const table = schema.tables.get(node.tableName);
+    if (!table) {
+      throw new Error(`Unknown table "${node.tableName}" in plan`);
+    }
+
+    const factory = node.factory ?? factories.get(node.tableName);
+    const relGroupSegments = node.groupPath.slice(scopeGroupDepth);
+    const relGroupPrefix = relGroupSegments.length > 0 ? `${relGroupSegments.join('/')}/` : '';
+    const basePrefix = `${parentPathPrefix}${relGroupPrefix}`;
+
+    const createdIds: string[] = [];
+    for (let i = 0; i < node.rows.length; i++) {
+      const rowValues = node.rows[i] ?? {};
+      const anchor = buildRowAnchorSegment(table, rowValues, node.upsertTargetColumns);
+      const rowPath = anchor ? `${basePrefix}${anchor}` : `${basePrefix}${node.tableName}/#${i}`;
+      const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
+        table,
+        rowValues,
+        rowPath,
+        factory?.seed,
+        scopeRowIds,
+        ancestors,
+      );
+
+      const rowId = nextRowId(node.tableName);
+      createdIds.push(rowId);
+      pushRow({
+        rowId,
+        refId: node.id,
+        tableName: node.tableName,
+        rowPath,
+        index: i,
+        kind: 'upsertMany',
+        factory,
+        overrides: cleanedOverrides,
+        edges,
+        upsertTargetColumns: node.upsertTargetColumns,
+      });
+    }
+
+    scopeRowIds.set(node.id, createdIds);
+  };
+
+  const expandConnectNode = (
+    node: ConnectPlanNode,
+    scopeRowIds: Map<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+    parentPathPrefix: string,
+    scopeGroupDepth: number,
+  ): void => {
+    const joinTable = schema.tables.get(node.joinTableName);
+    if (!joinTable) {
+      throw new Error(`Unknown join table "${node.joinTableName}" in connect`);
+    }
+
+    const leftRowIds = resolveSourceRowIds(node.left, scopeRowIds);
+    const rightRowIds = resolveSourceRowIds(node.right, scopeRowIds);
+    if (leftRowIds.length === 0 || rightRowIds.length === 0) {
+      scopeRowIds.set(node.id, []);
+      return;
+    }
+
+    const firstLeftSpec = rowsById.get(leftRowIds[0] as string);
+    const firstRightSpec = rowsById.get(rightRowIds[0] as string);
+    const leftTableName = firstLeftSpec?.tableName ?? getRowSourceTableName(node.left);
+    const rightTableName = firstRightSpec?.tableName ?? getRowSourceTableName(node.right);
+
+    const fkRes = resolveConnectFkColumns(
+      joinTable,
+      leftTableName,
+      rightTableName,
+      node.leftFkColumn,
+      node.rightFkColumn,
+    );
+    if (fkRes.error || !fkRes.leftCol || !fkRes.rightCol) {
+      throw new Error(fkRes.error ?? `Invalid connect("${joinTable.name}") configuration`);
+    }
+
+    const leftFkCol = fkRes.leftCol;
+    const rightFkCol = fkRes.rightCol;
+    const factory = node.factory ?? factories.get(joinTable.name);
+    const relGroupSegments = node.groupPath.slice(scopeGroupDepth);
+    const relGroupPrefix = relGroupSegments.length > 0 ? `${relGroupSegments.join('/')}/` : '';
+    const basePrefix = `${parentPathPrefix}${relGroupPrefix}`;
+    const overrides = node.overrides ?? {};
+
+    const createdIds: string[] = [];
+
+    for (const leftRowId of leftRowIds) {
+      const leftSpec = rowsById.get(leftRowId);
+      if (!leftSpec) continue;
+
+      const connectSeed = deriveConnectSeed({
+        rootSeed: graph.rootSeed,
+        leftRowPath: leftSpec.rowPath,
+        joinTable: joinTable.name,
+        group: node.groupPath.join('/') || undefined,
+      });
+      const prng = createPrng(connectSeed);
+      const desiredCount =
+        typeof node.perLeft === 'number'
+          ? node.perLeft
+          : prng.int(node.perLeft.min, node.perLeft.max);
+
+      const eligibleRights = rightRowIds.filter((rightRowId) => {
+        if (leftTableName === rightTableName && rightRowId === leftRowId) {
+          return false;
+        }
+        const pairKey = `${joinTable.name}::${leftFkCol.propertyName}=${leftRowId}::${rightFkCol.propertyName}=${rightRowId}`;
+        return !existingJoinPairs.has(pairKey);
+      });
+
+      const pickedRights = prng.sampleDistinct(
+        eligibleRights,
+        Math.min(desiredCount, eligibleRights.length),
+      );
+
+      for (let j = 0; j < pickedRights.length; j++) {
+        const rightRowId = pickedRights[j] as string;
+        const rightSpec = rowsById.get(rightRowId);
+        if (!rightSpec) continue;
+
+        const rowPath = `${basePrefix}${leftSpec.rowPath}/${joinTable.name}[${rightSpec.rowPath}]`;
+        const pairEdges: ExpandedRowEdge[] = [
+          {
+            fkColumn: leftFkCol.propertyName,
+            targetTable: leftFkCol.foreignKey?.targetTable ?? leftSpec.tableName,
+            targetRowId: leftRowId,
+          },
+          {
+            fkColumn: rightFkCol.propertyName,
+            targetTable: rightFkCol.foreignKey?.targetTable ?? rightSpec.tableName,
+            targetRowId: rightRowId,
+          },
+        ];
+
+        const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
+          joinTable,
+          overrides,
           rowPath,
-          index: i,
-          kind: node.kind,
-          factory,
-          overrides: cleanedOverrides,
-          edges,
-          upsertTargetColumns: node.upsertTargetColumns,
-        });
-      }
-    } else if (node.kind === 'upsertMany') {
-      const table = schema.tables.get(node.tableName);
-      if (!table) {
-        throw new Error(`Unknown table "${node.tableName}" in plan`);
-      }
-
-      const factory = node.factory ?? factories.get(node.tableName);
-      const groupPrefix = node.groupPath.length > 0 ? `${node.groupPath.join('/')}/` : '';
-
-      for (let i = 0; i < node.rows.length; i++) {
-        const rowValues = node.rows[i] ?? {};
-        const anchor = buildRowAnchorSegment(table, rowValues, node.upsertTargetColumns);
-        const rowPath = anchor
-          ? `${groupPrefix}${anchor}`
-          : `${groupPrefix}${node.tableName}/#${i}`;
-        const { edges, cleanedOverrides } = extractEdgesFromOverrides(
-          table,
-          rowValues,
-          rowIdsByRefId,
+          factory?.seed,
+          scopeRowIds,
+          ancestors,
+          pairEdges,
         );
 
+        const rowId = nextRowId(joinTable.name);
+        createdIds.push(rowId);
         pushRow({
-          rowId: nextRowId(node.tableName),
+          rowId,
           refId: node.id,
-          tableName: node.tableName,
+          tableName: joinTable.name,
           rowPath,
-          index: i,
-          kind: 'upsertMany',
+          index: j,
+          kind: 'connect',
           factory,
           overrides: cleanedOverrides,
           edges,
-          upsertTargetColumns: node.upsertTargetColumns,
         });
       }
-    } else {
-      throw new Error(
-        `Plan node kind "${node.kind}" is not implemented yet (scheduled for Phase 3)`,
+    }
+
+    scopeRowIds.set(node.id, createdIds);
+  };
+
+  const expandForEachNode = (
+    node: ForEachPlanNode,
+    scopeRowIds: Map<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+  ): void => {
+    const sourceRowIds = resolveSourceRowIds(node.source, scopeRowIds);
+
+    for (const sourceRowId of sourceRowIds) {
+      const sourceSpec = rowsById.get(sourceRowId);
+      if (!sourceSpec) continue;
+
+      const childScope = new Map(scopeRowIds);
+      childScope.set(node.itemRef.id, [sourceRowId]);
+
+      const childAncestors: ScopedAncestor[] = [
+        ...ancestors,
+        {
+          tableName: sourceSpec.tableName,
+          rowId: sourceRowId,
+          rowPath: sourceSpec.rowPath,
+        },
+      ];
+
+      expandNodes(
+        node.children,
+        childScope,
+        childAncestors,
+        `${sourceSpec.rowPath}/`,
+        node.groupPath.length,
       );
     }
-  }
+  };
+
+  const expandNodes = (
+    nodes: readonly PlanNode[],
+    scopeRowIds: Map<string, readonly string[]>,
+    ancestors: readonly ScopedAncestor[],
+    parentPathPrefix: string,
+    scopeGroupDepth: number,
+  ): void => {
+    for (const node of nodes) {
+      if (node.kind === 'add' || node.kind === 'upsert') {
+        expandRowNode(node, scopeRowIds, ancestors, parentPathPrefix, scopeGroupDepth);
+      } else if (node.kind === 'addMany') {
+        if (node.forEachSource) {
+          const sourceRowIds = resolveSourceRowIds(node.forEachSource, scopeRowIds);
+          const allIterationIds: string[] = [];
+          for (const sourceRowId of sourceRowIds) {
+            const sourceSpec = rowsById.get(sourceRowId);
+            if (!sourceSpec) continue;
+            const childScope = new Map(scopeRowIds);
+            const childAncestors: ScopedAncestor[] = [
+              ...ancestors,
+              {
+                tableName: sourceSpec.tableName,
+                rowId: sourceRowId,
+                rowPath: sourceSpec.rowPath,
+              },
+            ];
+            expandRowNode(
+              node,
+              childScope,
+              childAncestors,
+              `${sourceSpec.rowPath}/`,
+              node.groupPath.length,
+            );
+            allIterationIds.push(...(childScope.get(node.id) ?? []));
+          }
+          scopeRowIds.set(node.id, allIterationIds);
+        } else {
+          expandRowNode(node, scopeRowIds, ancestors, parentPathPrefix, scopeGroupDepth);
+        }
+      } else if (node.kind === 'upsertMany') {
+        expandUpsertManyNode(node, scopeRowIds, ancestors, parentPathPrefix, scopeGroupDepth);
+      } else if (node.kind === 'connect') {
+        expandConnectNode(node, scopeRowIds, ancestors, parentPathPrefix, scopeGroupDepth);
+      } else if (node.kind === 'forEach') {
+        expandForEachNode(node, scopeRowIds, ancestors);
+      }
+    }
+  };
+
+  expandNodes(graph.nodes, new Map(), [], '', 0);
 
   const activeTableNames = Array.from(rowsByTable.keys());
-  const { order } =
+  const topo =
     activeTableNames.length > 0
       ? topologicalSort(schema, activeTableNames)
-      : { order: [] as readonly string[] };
+      : { order: [] as readonly string[], deferredFkEdges: [] };
 
-  const batches: ExpandedTableBatch[] = order.map((tableName) => ({
+  const batches: ExpandedTableBatch[] = topo.order.map((tableName) => ({
     tableName,
     rows: rowsByTable.get(tableName) ?? [],
   }));
@@ -266,6 +1161,7 @@ export function expandPlan(
   return {
     batches,
     rowsById,
-    rowIdsByRefId,
+    rowIdsByRefId: globalRowIdsByRefId,
+    deferredFkEdges: topo.deferredFkEdges,
   };
 }

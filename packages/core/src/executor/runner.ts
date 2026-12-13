@@ -5,6 +5,7 @@ import type { ColumnMatcher } from '../factory/matcher.ts';
 import type { FactoryRegistry } from '../factory/types.ts';
 import { expandPlan, type PlanGraph, synthesizeAutoParents, validatePlan } from '../graph/plan.ts';
 import {
+  type ExpandedRowSpec,
   ROW_REF_SYMBOL,
   ROWS_REF_SYMBOL,
   type RowRef,
@@ -49,6 +50,26 @@ export interface SeedResult {
   readonly summary: SeedSummary;
 }
 
+interface PreparedRowItem {
+  readonly spec: ExpandedRowSpec;
+  readonly values: Record<string, unknown>;
+}
+
+interface PendingDeferredFkEdge {
+  readonly rowId: string;
+  readonly tableName: string;
+  readonly fkColumnProp: string;
+  readonly targetRowId: string;
+  readonly targetTable: string;
+}
+
+interface PendingDeferredFkValue {
+  readonly rowId: string;
+  readonly tableName: string;
+  readonly columnProp: string;
+  readonly value: unknown;
+}
+
 function resolveTargetColumnKey(
   schema: SchemaMeta,
   table: TableMeta,
@@ -68,6 +89,114 @@ function resolveTargetColumnKey(
   }
   const pkCol = targetTable?.columns.find((c) => c.primaryKey);
   return pkCol?.propertyName ?? 'id';
+}
+
+function serializeKeyPart(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (value instanceof Date) return `date:${value.toISOString()}`;
+  return `${typeof value}:${String(value)}`;
+}
+
+function normalizeColumnPropNames(table: TableMeta, cols: readonly string[]): readonly string[] {
+  return cols.map((name) => {
+    const found = table.columns.find((c) => c.propertyName === name || c.name === name);
+    return found?.propertyName ?? name;
+  });
+}
+
+function readRowValue(
+  table: TableMeta,
+  row: Readonly<Record<string, unknown>>,
+  propName: string,
+): unknown {
+  if (propName in row) return row[propName];
+  const col = table.columns.find((c) => c.propertyName === propName || c.name === propName);
+  if (col && col.name in row) return row[col.name];
+  return undefined;
+}
+
+function buildRowKeySignature(
+  table: TableMeta,
+  row: Readonly<Record<string, unknown>>,
+  matchProps: readonly string[],
+): string | undefined {
+  const parts: string[] = [];
+  for (const prop of matchProps) {
+    const val = readRowValue(table, row, prop);
+    if (val === undefined || val === null) {
+      return undefined;
+    }
+    parts.push(`${prop}=${serializeKeyPart(val)}`);
+  }
+  return parts.length > 0 ? parts.join('|') : undefined;
+}
+
+function collectCandidateMatchColumnSets(
+  table: TableMeta,
+  items: readonly PreparedRowItem[],
+): readonly (readonly string[])[] {
+  const seen = new Set<string>();
+  const sets: (readonly string[])[] = [];
+
+  const pushSet = (rawCols: readonly string[]): void => {
+    if (rawCols.length === 0) return;
+    const normalized = normalizeColumnPropNames(table, rawCols);
+    const sig = normalized.join(',');
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    sets.push(normalized);
+  };
+
+  // 1. Explicit factory.matchBy natural keys (highest priority for staging hydration)
+  for (const item of items) {
+    if (item.spec.factory?.matchBy && item.spec.factory.matchBy.length > 0) {
+      pushSet(item.spec.factory.matchBy);
+    }
+  }
+
+  // 2. Single-column UNIQUE constraints (e.g. email, slug, handle)
+  for (const col of table.columns) {
+    if (col.unique && !col.primaryKey) {
+      pushSet([col.propertyName]);
+    }
+  }
+
+  // 3. Composite UNIQUE constraints
+  for (const constraint of table.compositeUniqueKeys ?? []) {
+    pushSet(constraint);
+  }
+
+  // 4. Primary key column(s) (deterministic UUIDs or composite join PKs)
+  const pkCols =
+    table.compositePrimaryKey && table.compositePrimaryKey.length > 0
+      ? table.compositePrimaryKey
+      : table.columns.filter((c) => c.primaryKey).map((c) => c.propertyName);
+  if (pkCols.length > 0) {
+    pushSet(pkCols);
+  }
+
+  return sets;
+}
+
+function buildPkWhereClause(
+  table: TableMeta,
+  materialized: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const pkColumns =
+    table.compositePrimaryKey && table.compositePrimaryKey.length > 0
+      ? table.compositePrimaryKey
+          .map((name) => table.columns.find((c) => c.name === name || c.propertyName === name))
+          .filter((c): c is NonNullable<typeof c> => c !== undefined)
+      : table.columns.filter((c) => c.primaryKey);
+  const where: Record<string, unknown> = {};
+  for (const pkCol of pkColumns) {
+    where[pkCol.propertyName] =
+      pkCol.propertyName in materialized
+        ? materialized[pkCol.propertyName]
+        : materialized[pkCol.name];
+  }
+  return where;
 }
 
 export async function executePlan(
@@ -102,6 +231,7 @@ export async function executePlan(
   });
 
   const materializedByRowId = new Map<string, Record<string, unknown>>();
+  const skippedRowIds = new Set<string>();
   const tableSummaries: TableSeedSummary[] = [];
 
   if (options?.dryRun) {
@@ -115,7 +245,9 @@ export async function executePlan(
         const row = { ...(resolved.valuesByRowId.get(rowSpec.rowId) ?? {}) };
         if (table) {
           for (const edge of rowSpec.edges) {
-            const parentRow = materializedByRowId.get(edge.targetRowId);
+            const parentRow =
+              materializedByRowId.get(edge.targetRowId) ??
+              resolved.valuesByRowId.get(edge.targetRowId);
             if (!parentRow) continue;
             const targetKey = resolveTargetColumnKey(
               schema,
@@ -148,6 +280,20 @@ export async function executePlan(
       });
     }
   } else {
+    const deferredNullableFkColsByTable = new Map<string, Set<string>>();
+    for (const edge of expanded.deferredFkEdges ?? []) {
+      if (!edge.nullable) continue;
+      let set = deferredNullableFkColsByTable.get(edge.table);
+      if (!set) {
+        set = new Set<string>();
+        deferredNullableFkColsByTable.set(edge.table, set);
+      }
+      set.add(edge.propertyName);
+    }
+
+    const pendingDeferredFkEdges: PendingDeferredFkEdge[] = [];
+    const pendingDeferredFkValues: PendingDeferredFkValue[] = [];
+
     await adapter.runAtomic(async (txAdapter) => {
       if (options?.mode === 'reset') {
         const { order } = topologicalSort(schema);
@@ -158,11 +304,8 @@ export async function executePlan(
         const table = schema.tables.get(batch.tableName);
         if (!table) continue;
 
-        // Bind FK values from already-materialized parent rows (supports both UUID and serial PKs)
-        const preparedRows: {
-          spec: (typeof batch.rows)[number];
-          values: Record<string, unknown>;
-        }[] = [];
+        const deferredNullableCols = deferredNullableFkColsByTable.get(batch.tableName);
+        const preparedRows: PreparedRowItem[] = [];
 
         for (const rowSpec of batch.rows) {
           const values: Record<string, unknown> = {
@@ -170,19 +313,52 @@ export async function executePlan(
           };
 
           for (const edge of rowSpec.edges) {
-            const parentRow = materializedByRowId.get(edge.targetRowId);
-            if (!parentRow) {
-              throw new Error(
-                `Parent row "${edge.targetRowId}" (${edge.targetTable}) was not materialized before "${batch.tableName}"`,
-              );
+            if (deferredNullableCols?.has(edge.fkColumn)) {
+              values[edge.fkColumn] = null;
+              pendingDeferredFkEdges.push({
+                rowId: rowSpec.rowId,
+                tableName: batch.tableName,
+                fkColumnProp: edge.fkColumn,
+                targetRowId: edge.targetRowId,
+                targetTable: edge.targetTable,
+              });
+              continue;
             }
+
+            const parentRow =
+              materializedByRowId.get(edge.targetRowId) ??
+              resolved.valuesByRowId.get(edge.targetRowId);
             const targetKey = resolveTargetColumnKey(
               schema,
               table,
               edge.fkColumn,
               edge.targetTable,
             );
-            values[edge.fkColumn] = parentRow[targetKey];
+            const targetVal = parentRow?.[targetKey];
+            if (targetVal === undefined) {
+              throw new Error(
+                `Parent row "${edge.targetRowId}" (${edge.targetTable}) was not materialized before "${batch.tableName}"`,
+              );
+            }
+            values[edge.fkColumn] = targetVal;
+          }
+
+          // Also defer any non-null generated value on a nullable circular/self-ref FK column
+          if (deferredNullableCols) {
+            const edgeCols = new Set(rowSpec.edges.map((e) => e.fkColumn));
+            for (const colProp of deferredNullableCols) {
+              if (edgeCols.has(colProp)) continue;
+              const val = values[colProp];
+              if (val !== null && val !== undefined) {
+                pendingDeferredFkValues.push({
+                  rowId: rowSpec.rowId,
+                  tableName: batch.tableName,
+                  columnProp: colProp,
+                  value: val,
+                });
+                values[colProp] = null;
+              }
+            }
           }
 
           preparedRows.push({ spec: rowSpec, values });
@@ -190,14 +366,15 @@ export async function executePlan(
 
         let inserted = 0;
         let upserted = 0;
+        let skipped = 0;
         const samples: Record<string, unknown>[] = [];
 
         // Partition into upsert groups (keyed by targetColumns) vs insert rows
         const upsertGroups = new Map<
           string,
-          { targetColumns: readonly string[]; items: typeof preparedRows }
+          { targetColumns: readonly string[]; items: PreparedRowItem[] }
         >();
-        const insertItems: typeof preparedRows = [];
+        const insertItems: PreparedRowItem[] = [];
 
         for (const item of preparedRows) {
           if (
@@ -236,19 +413,103 @@ export async function executePlan(
         }
 
         if (insertItems.length > 0) {
+          const isSkipMode = options?.mode === 'skipExisting';
           const returned = await txAdapter.insertBatch({
             tableName: batch.tableName,
             rows: insertItems.map((i) => i.values),
-            skipExisting: options?.mode === 'skipExisting',
+            skipExisting: isSkipMode,
           });
-          for (let idx = 0; idx < insertItems.length; idx++) {
-            const item = insertItems[idx];
-            if (!item) continue;
-            const materialized = returned[idx] ?? item.values;
-            materializedByRowId.set(item.spec.rowId, materialized);
-            inserted++;
-            if (options?.showSamples && samples.length < 3) {
-              samples.push(materialized);
+
+          if (!isSkipMode || returned.length === insertItems.length) {
+            for (let idx = 0; idx < insertItems.length; idx++) {
+              const item = insertItems[idx];
+              if (!item) continue;
+              const materialized = returned[idx] ?? item.values;
+              materializedByRowId.set(item.spec.rowId, materialized);
+              inserted++;
+              if (options?.showSamples && samples.length < 3) {
+                samples.push(materialized);
+              }
+            }
+          } else {
+            // Partial or full conflict skip: match returned rows back, then hydrate skipped rows via findExisting
+            const candidateKeySets = collectCandidateMatchColumnSets(table, insertItems);
+            const unmatchedItems = new Set<PreparedRowItem>(insertItems);
+            const unusedReturned = new Set<Record<string, unknown>>(returned);
+
+            for (const keyCols of candidateKeySets) {
+              if (unmatchedItems.size === 0 || unusedReturned.size === 0) break;
+              const returnedBySig = new Map<string, Record<string, unknown>>();
+              for (const retRow of unusedReturned) {
+                const sig = buildRowKeySignature(table, retRow, keyCols);
+                if (sig) returnedBySig.set(sig, retRow);
+              }
+
+              for (const item of Array.from(unmatchedItems)) {
+                const sig = buildRowKeySignature(table, item.values, keyCols);
+                if (!sig) continue;
+                const found = returnedBySig.get(sig);
+                if (found) {
+                  materializedByRowId.set(item.spec.rowId, found);
+                  unmatchedItems.delete(item);
+                  unusedReturned.delete(found);
+                  inserted++;
+                  if (options?.showSamples && samples.length < 3) {
+                    samples.push(found);
+                  }
+                }
+              }
+            }
+
+            // Hydrate all skipped rows from the database without overwriting existing edits
+            for (const keyCols of candidateKeySets) {
+              if (unmatchedItems.size === 0) break;
+              const queryItems: {
+                item: PreparedRowItem;
+                sig: string;
+                keyObj: Record<string, unknown>;
+              }[] = [];
+              for (const item of unmatchedItems) {
+                const sig = buildRowKeySignature(table, item.values, keyCols);
+                if (!sig) continue;
+                const keyObj: Record<string, unknown> = {};
+                for (const colProp of keyCols) {
+                  keyObj[colProp] = readRowValue(table, item.values, colProp);
+                }
+                queryItems.push({ item, sig, keyObj });
+              }
+              if (queryItems.length === 0) continue;
+
+              const existingRows = await txAdapter.findExisting({
+                tableName: batch.tableName,
+                matchColumns: keyCols,
+                keys: queryItems.map((q) => q.keyObj),
+              });
+              const existingBySig = new Map<string, Record<string, unknown>>();
+              for (const existing of existingRows) {
+                const sig = buildRowKeySignature(table, existing, keyCols);
+                if (sig) existingBySig.set(sig, existing);
+              }
+
+              for (const { item, sig } of queryItems) {
+                const existing = existingBySig.get(sig);
+                if (existing) {
+                  materializedByRowId.set(item.spec.rowId, existing);
+                  skippedRowIds.add(item.spec.rowId);
+                  unmatchedItems.delete(item);
+                  skipped++;
+                  if (options?.showSamples && samples.length < 3) {
+                    samples.push(existing);
+                  }
+                }
+              }
+            }
+
+            // Fallback if any skipped row couldn't be matched (e.g. non-indexed unique)
+            for (const item of unmatchedItems) {
+              materializedByRowId.set(item.spec.rowId, item.values);
+              skippedRowIds.add(item.spec.rowId);
+              skipped++;
             }
           }
         }
@@ -257,30 +518,52 @@ export async function executePlan(
           tableName: batch.tableName,
           inserted,
           upserted,
-          skipped: 0,
+          skipped,
           ...(options?.showSamples ? { samples } : {}),
         });
       }
 
-      if (resolved.deferredUpdates.length > 0 && resolved.resolveDeferred) {
-        const patchesByRowId = await resolved.resolveDeferred(materializedByRowId);
-        const updatesByTable = new Map<string, UpdateRowPatch[]>();
+      // Apply deferred nullable circular/self-ref FK patches (only for non-skipped rows)
+      if (pendingDeferredFkEdges.length > 0 || pendingDeferredFkValues.length > 0) {
+        const fkPatchByRowId = new Map<string, Record<string, unknown>>();
 
-        for (const [rowId, patchValues] of patchesByRowId) {
+        for (const edge of pendingDeferredFkEdges) {
+          if (skippedRowIds.has(edge.rowId)) continue;
+          const table = schema.tables.get(edge.tableName);
+          const parentRow = materializedByRowId.get(edge.targetRowId);
+          if (!table || !parentRow) continue;
+          const targetKey = resolveTargetColumnKey(
+            schema,
+            table,
+            edge.fkColumnProp,
+            edge.targetTable,
+          );
+          let patch = fkPatchByRowId.get(edge.rowId);
+          if (!patch) {
+            patch = {};
+            fkPatchByRowId.set(edge.rowId, patch);
+          }
+          patch[edge.fkColumnProp] = parentRow[targetKey];
+        }
+
+        for (const item of pendingDeferredFkValues) {
+          if (skippedRowIds.has(item.rowId)) continue;
+          let patch = fkPatchByRowId.get(item.rowId);
+          if (!patch) {
+            patch = {};
+            fkPatchByRowId.set(item.rowId, patch);
+          }
+          patch[item.columnProp] = item.value;
+        }
+
+        const updatesByTable = new Map<string, UpdateRowPatch[]>();
+        for (const [rowId, patchValues] of fkPatchByRowId) {
           const spec = expanded.rowsById.get(rowId);
           const materialized = materializedByRowId.get(rowId);
           if (!spec || !materialized) continue;
           const table = schema.tables.get(spec.tableName);
           if (!table) continue;
-
-          const pkColumns = table.columns.filter((c) => c.primaryKey);
-          const where: Record<string, unknown> = {};
-          for (const pkCol of pkColumns) {
-            where[pkCol.propertyName] =
-              pkCol.propertyName in materialized
-                ? materialized[pkCol.propertyName]
-                : materialized[pkCol.name];
-          }
+          const where = buildPkWhereClause(table, materialized);
           if (Object.keys(where).length === 0) continue;
 
           let list = updatesByTable.get(table.name);
@@ -289,8 +572,36 @@ export async function executePlan(
             updatesByTable.set(table.name, list);
           }
           list.push({ where, values: patchValues });
+          Object.assign(materialized, patchValues);
+        }
 
-          // Mutate in-place so SeedResult.get() and summary samples reflect final values
+        for (const [tableName, updates] of updatesByTable) {
+          await txAdapter.updateBatch({ tableName, updates });
+        }
+      }
+
+      // Apply serial-PK derived column backfills (Phase 2 deferredUpdates)
+      if (resolved.deferredUpdates.length > 0 && resolved.resolveDeferred) {
+        const patchesByRowId = await resolved.resolveDeferred(materializedByRowId);
+        const updatesByTable = new Map<string, UpdateRowPatch[]>();
+
+        for (const [rowId, patchValues] of patchesByRowId) {
+          if (skippedRowIds.has(rowId)) continue;
+          const spec = expanded.rowsById.get(rowId);
+          const materialized = materializedByRowId.get(rowId);
+          if (!spec || !materialized) continue;
+          const table = schema.tables.get(spec.tableName);
+          if (!table) continue;
+
+          const where = buildPkWhereClause(table, materialized);
+          if (Object.keys(where).length === 0) continue;
+
+          let list = updatesByTable.get(table.name);
+          if (!list) {
+            list = [];
+            updatesByTable.set(table.name, list);
+          }
+          list.push({ where, values: patchValues });
           Object.assign(materialized, patchValues);
         }
 

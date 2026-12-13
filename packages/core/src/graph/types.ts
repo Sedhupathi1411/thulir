@@ -1,4 +1,5 @@
 import type { ColumnRule, FactoryDefinition } from '../factory/types.ts';
+import type { DeferredFkEdge } from '../schema/topo.ts';
 import type { SeedValue } from '../seed/hash.ts';
 import type { CountSpec } from '../seed/prng.ts';
 
@@ -136,6 +137,8 @@ export interface ExpandedPlan {
   readonly rowsById: ReadonlyMap<string, ExpandedRowSpec>;
   /** Maps a plan handle (`RowRef.id` or `RowsRef.id`) to its materialized `rowId`s. */
   readonly rowIdsByRefId: ReadonlyMap<string, readonly string[]>;
+  /** Circular/self-referencing FK edges deferred by topological sort. */
+  readonly deferredFkEdges?: readonly DeferredFkEdge[];
 }
 
 export interface ScenarioWithOptions {

@@ -115,8 +115,10 @@ export {
   type ValidationIssueCode,
 } from './graph/types.ts';
 export {
+  type DeferredFkEdge,
   SchemaCycleError,
   type SelfReferenceEdge,
+  type TopoSortOptions,
   type TopoSortResult,
   topologicalSort,
 } from './schema/topo.ts';

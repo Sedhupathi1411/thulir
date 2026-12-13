@@ -914,7 +914,7 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       confidence: 'high',
       source: 'foreign_key',
       reason: `FK -> ${column.foreignKey.targetTable}.${column.foreignKey.targetColumn}`,
-      generate: (ctx) => generateSqlFallback(column.dataType, ctx),
+      generate: (ctx) => (column.nullable ? null : generateSqlFallback(column.dataType, ctx)),
     };
   }
 
