@@ -116,6 +116,33 @@ function buildExcludedUpdateSet(
   return setObj;
 }
 
+const DRIZZLE_ENTITY_KIND = Symbol.for('drizzle:entityKind');
+
+/**
+ * Drizzle sessions that either do not support interactive SQL transactions
+ * (D1, Neon HTTP, pg-proxy) or require strictly synchronous transaction callbacks
+ * (Durable Object SQLite `transactionSync`, better-sqlite3).
+ */
+const NON_ASYNC_TX_SESSIONS = new Set([
+  'SQLiteD1Session',
+  'SQLiteDOSession',
+  'NeonHttpSession',
+  'PgRemoteSession',
+  'BetterSQLiteSession',
+]);
+
+function supportsAsyncTransaction(drizzleDb: DrizzleLikeDb | undefined): boolean {
+  if (!drizzleDb || typeof drizzleDb.transaction !== 'function') {
+    return false;
+  }
+  const session = (drizzleDb as { session?: { constructor?: Record<symbol, unknown> } }).session;
+  const sessionKind = session?.constructor?.[DRIZZLE_ENTITY_KIND];
+  if (typeof sessionKind === 'string' && NON_ASYNC_TX_SESSIONS.has(sessionKind)) {
+    return false;
+  }
+  return true;
+}
+
 export function createDrizzleAdapterFromExtracted(
   db: unknown,
   extracted: ExtractedDrizzleSchema,
@@ -135,7 +162,12 @@ export function createDrizzleAdapterFromExtracted(
 
   const adapter: OrmAdapter = {
     async runAtomic<T>(fn: (txAdapter: OrmAdapter) => Promise<T>): Promise<T> {
-      if (!drizzleDb || alreadyInTx || typeof drizzleDb.transaction !== 'function') {
+      if (
+        !drizzleDb ||
+        alreadyInTx ||
+        !supportsAsyncTransaction(drizzleDb) ||
+        typeof drizzleDb.transaction !== 'function'
+      ) {
         return fn(adapter);
       }
       try {
@@ -146,7 +178,9 @@ export function createDrizzleAdapterFromExtracted(
       } catch (err) {
         if (
           err instanceof Error &&
-          /transactions are not supported|cannot start a transaction/i.test(err.message)
+          /transactions are not supported|no transactions support|cannot start a transaction|transactionSync/i.test(
+            err.message,
+          )
         ) {
           return fn(adapter);
         }

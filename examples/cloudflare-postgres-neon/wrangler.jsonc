@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "thulir-example-cloudflare-pg-neon",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-13",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "NEON_LOCAL_PROXY": "true"
+  }
+}

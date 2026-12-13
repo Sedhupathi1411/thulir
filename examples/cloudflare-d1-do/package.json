@@ -1,0 +1,21 @@
+{
+  "name": "@thulir/example-cloudflare-d1-do",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.44.0",
+    "hono": "^4.7.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.0.0",
+    "thulir": "workspace:*",
+    "vitest": "^3.1.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "thulir-example-cloudflare-d1-do",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-13",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "thulir-d1-do-global",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WORKSPACE_DO",
+        "class_name": "WorkspaceDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WorkspaceDO"]
+    }
+  ]
+}
