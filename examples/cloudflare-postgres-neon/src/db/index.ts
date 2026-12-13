@@ -5,8 +5,7 @@ import * as schema from './schema.ts';
 
 export function configureNeonLocalProxy(enabled: boolean): void {
   if (!enabled) return;
-  neonConfig.fetchEndpoint = (host) => `http://${host}:5433/sql`;
-  neonConfig.wsProxy = (host) => `${host}:5433/v2`;
+  neonConfig.wsProxy = (host, port) => `127.0.0.1:5433/v1?address=${host}:${port}`;
   neonConfig.useSecureWebSocket = false;
   neonConfig.pipelineTLS = false;
   neonConfig.pipelineConnect = false;

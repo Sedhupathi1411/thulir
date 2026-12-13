@@ -103,14 +103,26 @@ describe('examples/cloudflare-postgres-neon', () => {
   });
 
   it.skipIf(!liveNeonUrl)(
-    'runs live Neon HTTP seeding and Neon WebSocket Pool withTestPlan rollback',
+    'runs live Neon serverless seeding, skipExisting hydration, and withTestPlan rollback against Docker Postgres + wsproxy',
     async () => {
-      const httpDb = createNeonHttpDb(liveNeonUrl as string, useLocalProxy);
-      const seeded = await runScenario(httpDb, localDevScenario, { mode: 'reset' });
-      expect(seeded.summary.totalRows).toBe(12);
+      if (!useLocalProxy) {
+        // Real cloud Neon supports both HTTP (/sql) and WebSocket Pool
+        const httpDb = createNeonHttpDb(liveNeonUrl as string, false);
+        const httpSeeded = await runScenario(httpDb, localDevScenario, { mode: 'reset' });
+        expect(httpSeeded.summary.totalRows).toBe(12);
+      }
 
       const { db: poolDb, close } = createNeonPoolDb(liveNeonUrl as string, useLocalProxy);
       try {
+        const seeded = await runScenario(poolDb, localDevScenario, { mode: 'reset' });
+        expect(seeded.summary.totalRows).toBe(12);
+
+        const skipped = await runScenario(poolDb, localDevScenario, { mode: 'skipExisting' });
+        expect(skipped.summary.tables.find((t) => t.tableName === 'workspaces')).toMatchObject({
+          inserted: 0,
+          skipped: 3,
+        });
+
         const before = (await poolDb.select().from(schema.projects)).length;
         await withTestPlan(poolDb, { seed: 'neon-pool-tx' }, async (tx, plan) => {
           const ws = plan.add(schema.workspaces, { slug: 'ephemeral-ws' });
