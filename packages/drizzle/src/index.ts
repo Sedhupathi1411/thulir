@@ -78,6 +78,8 @@ export {
   type DrizzleUpsertRow,
   type FillRemainingOptions,
   type ScenarioOptions,
+  THULIR_INTERNALS,
   type ThulirInstance,
+  type ThulirInternals,
   type UpsertOptions,
 } from './thulir.ts';

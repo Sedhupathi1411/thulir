@@ -1,17 +1,16 @@
-// Type-checked showcase of how Hono + Drizzle tests will use Thulir once implemented.
-// (Skipped at runtime while core/drizzle are stubbed.)
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.ts';
-import { db } from './db/index.ts';
+import { createInMemoryDb, db } from './db/index.ts';
 import { organizations } from './db/schema.ts';
 import { taskFactory } from './seed/factories/tasks.ts';
 import { userFactory } from './seed/factories/users.ts';
-import { withTestPlan } from './seed/index.ts';
+import { runScenario, withTestPlan } from './seed/index.ts';
+import { localDevScenario } from './seed/scenarios/local-dev.ts';
 
-describe.skip('Hono + Drizzle API with Thulir (stubbed showcase)', () => {
+describe('Hono + Drizzle API with Thulir (live node:sqlite)', () => {
   it('blocks suspended users from creating tasks', () =>
     withTestPlan(db, { seed: 'blocks-suspended' }, async (tx, plan) => {
-      // Auto-synthesizes parent organization on push() and rolls back after assertions
+      // Auto-synthesizes parent organization + country on push() and rolls back after assertions
       const suspendedUser = plan.add(userFactory.traits.suspended);
       const seeded = await plan.push();
 
@@ -50,4 +49,24 @@ describe.skip('Hono + Drizzle API with Thulir (stubbed showcase)', () => {
       expect(res.status).toBe(200);
       expect(body.tasks).toHaveLength(expectedTasks.length);
     }));
+
+  it('seeds the full local-dev scenario with correlated org-geo dataset and serves it via Hono', async () => {
+    const scenarioDb = createInMemoryDb();
+    const seeded = await runScenario(scenarioDb, localDevScenario, { mode: 'reset' });
+
+    expect(seeded.summary.totalRows).toBeGreaterThan(20);
+
+    const app = createApp(scenarioDb);
+    const res = await app.request('/orgs');
+    expect(res.status).toBe(200);
+
+    const body = (await res.json()) as {
+      organizations: { slug: string; countryCode: string; city: string; timezone: string }[];
+    };
+    expect(body.organizations).toHaveLength(3); // acme + 2 generated orgs
+
+    const acme = body.organizations.find((o) => o.slug === 'acme');
+    expect(acme?.countryCode).toBe('US');
+    expect(acme?.timezone).toMatch(/^America\//);
+  });
 });

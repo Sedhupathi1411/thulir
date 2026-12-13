@@ -1,4 +1,6 @@
-import type { FactoryRegistry } from '../factory/types.ts';
+import { type AnyDataset, matchDataset } from '../factory/dataset.ts';
+import { type ColumnMatcher, matchColumn } from '../factory/matcher.ts';
+import type { FactoryDefinition, FactoryRegistry } from '../factory/types.ts';
 import { topologicalSort } from '../schema/topo.ts';
 import type { ColumnMeta, SchemaMeta, TableMeta } from '../schema/types.ts';
 import {
@@ -485,21 +487,28 @@ function collectMentionedTables(nodes: readonly PlanNode[], out: Set<string>): v
   }
 }
 
+export interface SynthesizeAutoParentsOptions {
+  readonly matchers?: readonly ColumnMatcher[];
+  readonly datasets?: readonly AnyDataset[];
+}
+
 export function synthesizeAutoParents(
   graph: PlanGraph,
   schema: SchemaMeta,
   factories: FactoryRegistry,
+  options?: SynthesizeAutoParentsOptions,
 ): PlanGraph {
   const workingNodes: PlanNode[] = [...graph.nodes];
+  const mentionedTables = new Set<string>();
+  collectMentionedTables(workingNodes, mentionedTables);
 
   // 1. Apply opt-in fillRemaining for any unmentioned schema tables first
   if (graph.fillRemaining) {
-    const mentioned = new Set<string>();
-    collectMentionedTables(workingNodes, mentioned);
-    const missing = Array.from(schema.tables.keys()).filter((t) => !mentioned.has(t));
+    const missing = Array.from(schema.tables.keys()).filter((t) => !mentionedTables.has(t));
     if (missing.length > 0) {
       const { order } = topologicalSort(schema, missing);
       for (const tableName of order) {
+        mentionedTables.add(tableName);
         workingNodes.push({
           id: `$fill_${tableName}`,
           kind: 'addMany',
@@ -577,10 +586,31 @@ export function synthesizeAutoParents(
     return fksToTarget.length === 1;
   };
 
+  const isColumnGeneratedByRule = (
+    table: TableMeta,
+    col: ColumnMeta,
+    nodeFactory: FactoryDefinition | undefined,
+  ): boolean => {
+    const factory = nodeFactory ?? factories.get(table.name);
+    if (factory) {
+      if (col.propertyName in factory.columns || col.name in factory.columns) return true;
+      for (const traitName of factory.activeTraits) {
+        const traitRules = factory.traits[traitName];
+        if (traitRules && (col.propertyName in traitRules || col.name in traitRules)) {
+          return true;
+        }
+      }
+    }
+    if (options?.matchers && matchColumn(table, col, options.matchers)) return true;
+    if (options?.datasets && matchDataset(table, col, options.datasets)) return true;
+    return false;
+  };
+
   const patchOverrides = (
     table: TableMeta,
     overrides: Readonly<Record<string, unknown>> | undefined,
     ancestorTables: readonly string[],
+    nodeFactory?: FactoryDefinition,
   ): Readonly<Record<string, unknown>> | undefined => {
     let patched: Record<string, unknown> | undefined;
 
@@ -590,6 +620,14 @@ export function synthesizeAutoParents(
       if (!schema.tables.has(col.foreignKey.targetTable)) continue;
       if (hasExplicitColumnOverride(table, overrides, col)) continue;
       if (canInheritFromAncestors(table, col, ancestorTables)) continue;
+      // If the reference table is already seeded in the plan AND a dataset/factory/matcher
+      // generates this FK value (e.g. orgGeoDataset -> organizations.countryCode), let it run!
+      if (
+        mentionedTables.has(col.foreignKey.targetTable) &&
+        isColumnGeneratedByRule(table, col, nodeFactory)
+      ) {
+        continue;
+      }
 
       if (!patched) {
         patched = { ...(overrides ?? {}) };
@@ -615,7 +653,12 @@ export function synthesizeAutoParents(
             effectiveAncestors = [...ancestorTables, srcTable];
           }
         }
-        const nextOverrides = patchOverrides(table, node.overrides, effectiveAncestors);
+        const nextOverrides = patchOverrides(
+          table,
+          node.overrides,
+          effectiveAncestors,
+          node.factory,
+        );
         return nextOverrides === node.overrides ? node : { ...node, overrides: nextOverrides };
       }
 
@@ -624,7 +667,7 @@ export function synthesizeAutoParents(
         if (!table) return node;
         let changed = false;
         const nextRows = node.rows.map((row) => {
-          const next = patchOverrides(table, row, ancestorTables);
+          const next = patchOverrides(table, row, ancestorTables, node.factory);
           if (next !== row) changed = true;
           return next ?? row;
         });

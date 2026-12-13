@@ -702,14 +702,9 @@ class GraphResolutionEngine {
           }
         }
 
-        // 2. Bound FK edge whose parent target column has a static override or is already RESOLVED
+        // 2. Bound FK edge whose parent target column has an explicit static override
         const fkEdge = this.fkEdgeByRowAndCol.get(`${rowSpec.rowId}::${col.propertyName}`);
         if (fkEdge) {
-          const targetCellKey = `${fkEdge.toRowId}::${fkEdge.targetColumnProp}`;
-          if (this.cellStates.get(targetCellKey) === 'RESOLVED') {
-            constraints[fieldKey] = this.cellCache.get(targetCellKey);
-            break;
-          }
           const parentSpec = this.plan.rowsById.get(fkEdge.toRowId);
           if (parentSpec) {
             const parentTable = this.schema.tables.get(parentSpec.tableName);

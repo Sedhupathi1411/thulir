@@ -83,6 +83,7 @@ export {
 export {
   expandPlan,
   type PlanGraph,
+  type SynthesizeAutoParentsOptions,
   synthesizeAutoParents,
   validatePlan,
 } from './graph/plan.ts';

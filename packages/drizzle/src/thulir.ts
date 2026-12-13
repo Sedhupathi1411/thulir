@@ -5,6 +5,7 @@ import {
   createFactoryRegistry,
   executePlan,
   type FactoryDefinition,
+  type FactoryRegistry,
   type InspectReport,
   inspectSchema,
   PICK_FROM_SYMBOL,
@@ -20,8 +21,10 @@ import {
   type RowsRef,
   type ScenarioDefinition,
   type ScenarioWithOptions,
+  type SchemaMeta,
   type SeedResult,
   type SeedValue,
+  type TableRefResolver,
 } from '@thulir/core';
 import {
   type AnyColumn,
@@ -148,7 +151,25 @@ export interface CreateThulirOptions<TSchema extends DrizzleSchemaInput = Drizzl
   readonly dbLimits?: DrizzleDbLimits;
 }
 
+export const THULIR_INTERNALS = Symbol.for('thulir.internals');
+
+export interface ThulirInternals {
+  readonly schema: SchemaMeta;
+  readonly factories: FactoryRegistry;
+  readonly factoriesDir?: string;
+  readonly matchers?: readonly ColumnMatcher[];
+  readonly datasets?: readonly AnyDataset[];
+  readonly referenceDate?: ReferenceDateInput;
+  readonly defaultSeed: SeedValue;
+  readonly tableRefResolver: TableRefResolver;
+  buildScenarioGraph<TResult = void, TParams = void>(
+    scenario: ScenarioDefinition<DrizzlePlan, TResult, TParams>,
+    seedOverride?: SeedValue,
+  ): PlanGraph;
+}
+
 export interface ThulirInstance {
+  readonly [THULIR_INTERNALS]?: ThulirInternals;
   defineScenario<TResult = void, TParams = void>(
     name: string,
     build: (plan: DrizzlePlan, params: TParams) => TResult,
@@ -252,6 +273,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
     planOptions: CreatePlanOptions | undefined,
     isScenario: boolean,
     inTransaction: boolean,
+    onCaptureGraph?: (graph: PlanGraph) => void,
   ): DrizzlePlan => {
     const rootSeed: SeedValue = planOptions?.seed ?? defaultSeed;
     const referenceDate = planOptions?.referenceDate ?? options.referenceDate;
@@ -468,6 +490,15 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
           ...(fillRemainingSpec ? { fillRemaining: fillRemainingSpec } : {}),
           ...(duplicateGroups.length > 0 ? { duplicateGroups } : {}),
         };
+        if (onCaptureGraph) {
+          onCaptureGraph(graph);
+          return {
+            get: () => {
+              throw new Error('Cannot read SeedResult during static graph capture');
+            },
+            summary: { rootSeed, tables: [], totalRows: 0 },
+          };
+        }
         const adapter = createDrizzleAdapterFromExtracted(db, extracted, limits, inTransaction);
         return executePlan(graph, extracted.schema, factories, adapter, {
           ...pushOptions,
@@ -570,7 +601,45 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
     return result;
   }
 
+  const tableRefResolver: TableRefResolver = {
+    resolveTableName: (ref) => (isTable(ref) ? getDrizzleTableName(ref) : undefined),
+    resolveColumnName: (colRef) =>
+      typeof colRef === 'object' && colRef !== null && 'name' in colRef
+        ? String((colRef as { name: unknown }).name)
+        : undefined,
+  };
+
+  const buildPlanGraphFromBuilder = (
+    rootSeed: SeedValue,
+    isScenario: boolean,
+    callback: (plan: DrizzlePlan) => void,
+  ): PlanGraph => {
+    let capturedGraph!: PlanGraph;
+    const plan = createPlanInternal(undefined, { seed: rootSeed }, isScenario, false, (g) => {
+      capturedGraph = g;
+    });
+    callback(plan);
+    void plan.push({ dryRun: true });
+    return capturedGraph;
+  };
+
   return {
+    [THULIR_INTERNALS]: {
+      schema: extracted.schema,
+      factories,
+      ...(typeof options.factories === 'string' ? { factoriesDir: options.factories } : {}),
+      matchers: options.matchers,
+      datasets: options.datasets,
+      referenceDate: options.referenceDate,
+      defaultSeed,
+      tableRefResolver,
+      buildScenarioGraph(scenario, seedOverride) {
+        const effectiveSeed = seedOverride ?? scenario.seed ?? defaultSeed;
+        return buildPlanGraphFromBuilder(effectiveSeed, true, (plan) => {
+          scenario.build(plan, scenario.params as never);
+        });
+      },
+    },
     defineScenario,
     createPlan(db: unknown, planOptions?: CreatePlanOptions): DrizzlePlan {
       return createPlanInternal(db, planOptions, false, false);

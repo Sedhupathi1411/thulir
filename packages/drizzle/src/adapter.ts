@@ -122,8 +122,8 @@ export function createDrizzleAdapterFromExtracted(
   limits?: DrizzleDbLimits,
   inTransaction = false,
 ): OrmAdapter {
-  const drizzleDb = db as DrizzleLikeDb;
-  const alreadyInTx = inTransaction || typeof drizzleDb.rollback === 'function';
+  const drizzleDb = db as DrizzleLikeDb | undefined;
+  const alreadyInTx = inTransaction || typeof drizzleDb?.rollback === 'function';
 
   const getTableOrThrow = (tableName: string): Table => {
     const table = extracted.tablesByName.get(tableName);
@@ -135,16 +135,27 @@ export function createDrizzleAdapterFromExtracted(
 
   const adapter: OrmAdapter = {
     async runAtomic<T>(fn: (txAdapter: OrmAdapter) => Promise<T>): Promise<T> {
-      if (alreadyInTx || typeof drizzleDb.transaction !== 'function') {
+      if (!drizzleDb || alreadyInTx || typeof drizzleDb.transaction !== 'function') {
         return fn(adapter);
       }
-      return drizzleDb.transaction(async (tx) => {
-        const txAdapter = createDrizzleAdapterFromExtracted(tx, extracted, limits, true);
-        return fn(txAdapter);
-      });
+      try {
+        return await drizzleDb.transaction(async (tx) => {
+          const txAdapter = createDrizzleAdapterFromExtracted(tx, extracted, limits, true);
+          return fn(txAdapter);
+        });
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          /transactions are not supported|cannot start a transaction/i.test(err.message)
+        ) {
+          return fn(adapter);
+        }
+        throw err;
+      }
     },
 
     async resetTables(reverseTableOrder: readonly string[]): Promise<void> {
+      if (!drizzleDb) return;
       const { deferredFkEdges } = topologicalSort(extracted.schema);
       const nullableNullPatches = new Map<string, Record<string, null>>();
       for (const edge of deferredFkEdges) {
@@ -172,7 +183,7 @@ export function createDrizzleAdapterFromExtracted(
     },
 
     async insertBatch(options: InsertBatchOptions): Promise<readonly Record<string, unknown>[]> {
-      if (options.rows.length === 0) return [];
+      if (!drizzleDb || options.rows.length === 0) return [];
       const table = getTableOrThrow(options.tableName);
       const results: Record<string, unknown>[] = [];
 
@@ -194,7 +205,7 @@ export function createDrizzleAdapterFromExtracted(
     },
 
     async upsertBatch(options: UpsertBatchOptions): Promise<readonly Record<string, unknown>[]> {
-      if (options.rows.length === 0) return [];
+      if (!drizzleDb || options.rows.length === 0) return [];
       const table = getTableOrThrow(options.tableName);
       const { cols: targetCols } = resolveColumnsByName(table, options.targetColumns);
       const results: Record<string, unknown>[] = [];
@@ -234,7 +245,7 @@ export function createDrizzleAdapterFromExtracted(
     },
 
     async updateBatch(options: UpdateBatchOptions): Promise<void> {
-      if (options.updates.length === 0) return;
+      if (!drizzleDb || options.updates.length === 0) return;
       const table = getTableOrThrow(options.tableName);
       const tableCols = getTableColumns(table);
 
@@ -255,7 +266,7 @@ export function createDrizzleAdapterFromExtracted(
     },
 
     async findExisting(options: FindExistingOptions): Promise<readonly Record<string, unknown>[]> {
-      if (options.keys.length === 0) return [];
+      if (!drizzleDb || options.keys.length === 0) return [];
       const table = getTableOrThrow(options.tableName);
       const { cols } = resolveColumnsByName(table, options.matchColumns);
       const results: Record<string, unknown>[] = [];

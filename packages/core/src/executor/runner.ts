@@ -214,7 +214,10 @@ export async function executePlan(
     );
   }
 
-  const normalizedGraph = synthesizeAutoParents(graph, schema, factories);
+  const normalizedGraph = synthesizeAutoParents(graph, schema, factories, {
+    matchers: options?.matchers,
+    datasets: options?.datasets,
+  });
   const expanded = expandPlan(normalizedGraph, schema, factories);
 
   const uniqueTracker = createUniqueTracker();
