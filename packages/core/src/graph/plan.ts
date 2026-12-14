@@ -622,11 +622,21 @@ export function synthesizeAutoParents(
             }
           }
 
-          // Wire required single-column FKs to available parent rows
+          // Wire single-column FKs (required + non-unique nullable) to available parent rows
+          const tableFactory = factories.get(tableName);
           for (const col of table.columns) {
             if (boundCols.has(col.propertyName)) continue;
-            if (!col.foreignKey || col.nullable || col.hasDefault) continue;
+            if (!col.foreignKey || col.hasDefault) continue;
             if (col.foreignKey.targetTable === tableName) continue;
+            if (col.nullable) {
+              if (col.unique) continue;
+              if (
+                tableFactory &&
+                (col.propertyName in tableFactory.columns || col.name in tableFactory.columns)
+              ) {
+                continue;
+              }
+            }
             const parentRefs = availableRefsByTable.get(col.foreignKey.targetTable);
             if (!parentRefs || parentRefs.length === 0) continue;
             fillOverrides[col.propertyName] = {

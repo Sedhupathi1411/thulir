@@ -230,23 +230,24 @@ it('blocks suspended users from creating tasks', () =>
 
 ## Reference: Plan Methods
 
-| Method                                       | What it does                                                                        | Returns          |
-| -------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
-| `plan.add(target, overrides?)`               | Add 1 row                                                                           | `RowRef<T>`      |
-| `plan.addMany(target, count, opts?)`         | Add `number` or `{ min, max }` rows (accepts overrides or `{ forEach, overrides }`) | `RowsRef<T>`     |
-| `plan.upsert(target, values, { on })`        | Insert or update 1 reference row by a unique column (checks required fields)        | `RowRef<T>`      |
-| `plan.upsertMany(target, rows, { on })`      | Insert or update multiple reference rows (`plans`, `countries`, roles)              | `RowsRef<T>`     |
-| `plan.forEach(source, (item) => ...)`        | Repeat nested rows for each item in a batch, auto-linking parent foreign keys       | `void`           |
-| `plan.connect(joinTable, left, right, opts)` | Create unique many-to-many join rows without duplicates or self-links               | `RowsRef<T>`     |
-| `plan.pickFrom(source)`                      | Deterministically pick a foreign key from a scoped batch of rows                    | `PickFromRef<T>` |
-| `plan.group(name, () => ...)`                | Give a batch its own isolated name when adding multiple batches to the same table   | `TResult`        |
-| `plan.include(scenario)`                     | Reuse another scenario inside the current plan and get its returned handles         | `TResult`        |
-| `plan.fillRemaining({ count })`              | Optionally populate any schema tables you didn't mention explicitly                 | `void`           |
+| Method                                       | What it does                                                                                 | Returns          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------- |
+| `plan.add(target, overrides?)`               | Add 1 row                                                                                    | `RowRef<T>`      |
+| `plan.addMany(target, count, opts?)`         | Add `number` or `{ min, max }` rows (accepts overrides or `{ forEach, overrides }`)          | `RowsRef<T>`     |
+| `plan.upsert(target, values, { on })`        | Insert or update 1 reference row by a unique column (checks required fields)                 | `RowRef<T>`      |
+| `plan.upsertMany(target, rows, { on })`      | Insert or update multiple reference rows (`plans`, `countries`, roles)                       | `RowsRef<T>`     |
+| `plan.forEach(source, (item) => ...)`        | Repeat nested rows for each item in a batch, auto-linking parent foreign keys                | `void`           |
+| `plan.connect(joinTable, left, right, opts)` | Create unique many-to-many join rows without duplicates or self-links                        | `RowsRef<T>`     |
+| `plan.pickFrom(source)`                      | Deterministically pick a foreign key from a scoped batch of rows                             | `PickFromRef<T>` |
+| `plan.group(name, () => ...)`                | Give a batch its own isolated name when adding multiple batches to the same table            | `TResult`        |
+| `plan.include(scenario)`                     | Reuse another scenario inside the current plan and get its returned handles                  | `TResult`        |
+| `plan.fillRemaining({ count })`              | Populate any schema tables you didn't mention explicitly, wiring FKs to existing parent rows | `void`           |
 
-::: details Circular foreign keys
-Thulir handles circular relationships automatically:
+::: details `fillRemaining`, composite foreign keys, and circular foreign keys
 
-- **Nullable cycles** (most common — e.g. `organizations.ownerId` pointing to `users.id` while `users.orgId` points to `organizations.id`, or self-references like `employees.managerId`): Thulir inserts the row with `null` first, patches the foreign key after the target row exists, and clears the reference before deleting in `mode: 'reset'`.
-- **Non-nullable cycles** (e.g. Postgres `DEFERRABLE INITIALLY DEFERRED` constraints): Thulir pre-generates deterministic IDs and inserts both rows inside the same transaction.
+- **`fillRemaining({ count })`**: Wires both required and non-unique nullable foreign keys across already-available parent rows instead of creating extra orphan auto-parents, and automatically deduplicates many-to-many join tables with composite primary or unique keys so composite-key collisions do not happen.
+- **Composite foreign keys**: Multi-column foreign keys (such as tenant-scoped `(tenantId, userId)` references) are extracted from Drizzle and wired coherently so companion columns always resolve to the same parent row.
+- **Nullable circular FKs** (most common — e.g. `organizations.ownerId` pointing to `users.id` while `users.orgId` points to `organizations.id`, or self-references like `employees.managerId`): Thulir inserts the row with `null` first, patches the foreign key after the target row exists, and clears the reference before deleting in `mode: 'reset'`.
+- **Non-nullable circular FKs** (e.g. Postgres `DEFERRABLE INITIALLY DEFERRED` constraints): Thulir pre-generates deterministic IDs and inserts both rows inside the same transaction.
 
 :::

@@ -36,6 +36,22 @@ const VERIFICATION_TABLE_NAMES = new Set([
 
 const URL_SUFFIXES = ['url', 'uri', 'website', 'homepage', 'link', 'href', 'endpoint'] as const;
 
+const STRIPE_ID_PREFIXES: Readonly<
+  Record<string, { readonly prefix: string; readonly len: number }>
+> = {
+  stripe_customer_id: { prefix: 'cus_', len: 14 },
+  stripe_subscription_id: { prefix: 'sub_', len: 14 },
+  stripe_product_id: { prefix: 'prod_', len: 14 },
+  stripe_price_id: { prefix: 'price_', len: 14 },
+  stripe_payment_intent_id: { prefix: 'pi_', len: 24 },
+  stripe_invoice_id: { prefix: 'in_', len: 14 },
+  stripe_charge_id: { prefix: 'ch_', len: 14 },
+  stripe_checkout_session_id: { prefix: 'cs_test_', len: 24 },
+  stripe_session_id: { prefix: 'cs_test_', len: 24 },
+  stripe_account_id: { prefix: 'acct_', len: 16 },
+  stripe_event_id: { prefix: 'evt_', len: 24 },
+};
+
 const TOKEN_SUFFIXES = [
   'token',
   'secret',
@@ -273,6 +289,19 @@ export function resolveWebHeuristic(
       reason: 'actor identifier (email)',
       generate: ({ faker, attempt }) =>
         applyUniqueSalt(faker.internet.email().toLowerCase(), attempt, '.', maxLength),
+    };
+  }
+
+  const stripeSpec = STRIPE_ID_PREFIXES[key];
+  if (stripeSpec) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: `Stripe identifier (${stripeSpec.prefix}*)`,
+      generate: ({ faker, attempt }) => {
+        const base = `${stripeSpec.prefix}${faker.string.alphanumeric(stripeSpec.len)}`;
+        return applyUniqueSalt(base, attempt, '_', maxLength);
+      },
     };
   }
 

@@ -275,8 +275,8 @@ export function resolveTemporalHeuristic(
     };
   }
 
-  // Generic domain event timestamps (`*_at` or `at`)
-  if (key === 'at' || key.endsWith('_at')) {
+  // Generic domain event timestamps (`*_at`, `at`, `timestamp`, `*_timestamp`)
+  if (key === 'at' || key.endsWith('_at') || key === 'timestamp' || key.endsWith('_timestamp')) {
     const createdCol = findSiblingColumn(table, column, ['created_at', 'inserted_at']);
     if (createdCol) {
       return {
@@ -338,7 +338,14 @@ export function resolveStringTemporalHeuristic(
     return resolveTemporalHeuristic(input, 'iso_date', maxLength);
   }
 
-  if (key === 'at' || key.endsWith('_at') || key.endsWith('_until') || key === 'not_before') {
+  if (
+    key === 'at' ||
+    key.endsWith('_at') ||
+    key === 'timestamp' ||
+    key.endsWith('_timestamp') ||
+    key.endsWith('_until') ||
+    key === 'not_before'
+  ) {
     return resolveTemporalHeuristic(input, 'iso_datetime', maxLength);
   }
 

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import path from 'node:path';
@@ -37,15 +37,35 @@ const ENTRY_CANDIDATES = [
   'seed.js',
   'drizzle/seed.ts',
   'drizzle/seed.js',
+  'lib/db/seed.ts',
+  'lib/db/seed.mts',
+  'lib/db/seed.js',
+  'lib/db/seed.mjs',
+  'src/lib/db/seed.ts',
+  'src/lib/db/seed.js',
+  'src/db/seed.ts',
+  'src/db/seed.js',
+  'db/seed.ts',
+  'db/seed.js',
 ] as const;
 
 const DB_CANDIDATES = [
+  './drizzle.ts',
+  './index.ts',
   '../db/index.ts',
   '../db/index.mts',
   '../db/index.js',
+  '../db/drizzle.ts',
   '../db.ts',
   'src/db/index.ts',
+  'src/db/drizzle.ts',
   'src/db.ts',
+  'lib/db/drizzle.ts',
+  'lib/db/index.ts',
+  'src/lib/db/drizzle.ts',
+  'src/lib/db/index.ts',
+  'db/index.ts',
+  'db/drizzle.ts',
 ] as const;
 
 const DRIZZLE_CONFIG_CANDIDATES = [
@@ -69,10 +89,208 @@ type NodeNextResolve = (
   context?: NodeResolveContext,
 ) => { readonly url: string; readonly shortCircuit?: boolean };
 
+interface NodeLoadContext {
+  readonly format?: string | null;
+}
+
+interface NodeLoadResult {
+  readonly format: string;
+  readonly source?: string | ArrayBuffer | ArrayBufferView;
+  readonly shortCircuit?: boolean;
+}
+
+type NodeNextLoad = (url: string, context?: NodeLoadContext) => NodeLoadResult;
+
+interface TsPathMapping {
+  readonly baseDir: string;
+  readonly paths: Readonly<Record<string, readonly string[]>>;
+}
+
+interface TypeScriptCompilerLike {
+  readonly ModuleKind: { readonly ESNext: number };
+  readonly ScriptTarget: { readonly ES2022: number };
+  transpileModule(
+    input: string,
+    options: {
+      readonly compilerOptions?: { readonly module?: number; readonly target?: number };
+      readonly fileName?: string;
+    },
+  ): { readonly outputText: string };
+}
+
+const tsconfigCache = new Map<string, TsPathMapping | null>();
+
+function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  // Strip // and /* */ comments outside string literals
+  let out = '';
+  let inString = false;
+  let escapeNext = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escapeNext) {
+        escapeNext = false;
+      } else if (ch === '\\') {
+        escapeNext = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function findTsconfigPaths(startDir: string): TsPathMapping | null {
+  const visited: string[] = [];
+  let dir = path.resolve(startDir);
+
+  while (true) {
+    const cached = tsconfigCache.get(dir);
+    if (cached !== undefined) {
+      for (const v of visited) tsconfigCache.set(v, cached);
+      return cached;
+    }
+    visited.push(dir);
+
+    const candidate = path.join(dir, 'tsconfig.json');
+    if (existsSync(candidate)) {
+      let mapping: TsPathMapping | null = null;
+      try {
+        const raw = readFileSync(candidate, 'utf8');
+        const parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(raw)) as {
+          compilerOptions?: {
+            baseUrl?: string;
+            paths?: Record<string, string[]>;
+          };
+        };
+        const pathsObj = parsed.compilerOptions?.paths;
+        if (pathsObj && typeof pathsObj === 'object' && Object.keys(pathsObj).length > 0) {
+          const baseDir = parsed.compilerOptions?.baseUrl
+            ? path.resolve(dir, parsed.compilerOptions.baseUrl)
+            : dir;
+          mapping = { baseDir, paths: pathsObj };
+        }
+      } catch {
+        mapping = null;
+      }
+      for (const v of visited) tsconfigCache.set(v, mapping);
+      return mapping;
+    }
+
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  for (const v of visited) tsconfigCache.set(v, null);
+  return null;
+}
+
+function resolveTsFileCandidate(base: string, specifier: string): string | undefined {
+  if (!/\.(ts|mts|cts|js|mjs|cjs|json)$/i.test(specifier)) {
+    for (const candidate of [
+      `${base}.ts`,
+      `${base}.mts`,
+      `${base}.tsx`,
+      `${base}.js`,
+      `${base}.mjs`,
+      path.join(base, 'index.ts'),
+      path.join(base, 'index.mts'),
+      path.join(base, 'index.tsx'),
+      path.join(base, 'index.js'),
+      path.join(base, 'index.mjs'),
+    ]) {
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } else if (specifier.endsWith('.js') && !existsSync(base)) {
+    const tsCandidate = `${base.slice(0, -3)}.ts`;
+    if (existsSync(tsCandidate)) {
+      return tsCandidate;
+    }
+  } else if (existsSync(base)) {
+    return base;
+  }
+  return undefined;
+}
+
+function resolveTsconfigPathAlias(specifier: string, parentDir: string): string | undefined {
+  const mapping = findTsconfigPaths(parentDir);
+  if (!mapping) return undefined;
+
+  for (const [pattern, targets] of Object.entries(mapping.paths)) {
+    const starIdx = pattern.indexOf('*');
+    if (starIdx === -1) {
+      if (specifier !== pattern) continue;
+      for (const target of targets) {
+        const resolved = resolveTsFileCandidate(path.resolve(mapping.baseDir, target), target);
+        if (resolved) return resolved;
+      }
+    } else {
+      const prefix = pattern.slice(0, starIdx);
+      const suffix = pattern.slice(starIdx + 1);
+      if (
+        !specifier.startsWith(prefix) ||
+        !specifier.endsWith(suffix) ||
+        specifier.length < prefix.length + suffix.length
+      ) {
+        continue;
+      }
+      const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
+      for (const target of targets) {
+        const replaced = target.replace('*', matched);
+        const resolved = resolveTsFileCandidate(path.resolve(mapping.baseDir, replaced), replaced);
+        if (resolved) return resolved;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function loadTypeScriptCompiler(fromFilePath: string): TypeScriptCompilerLike | undefined {
+  for (const base of [fromFilePath, import.meta.url]) {
+    try {
+      const req = nodeModule.createRequire(base);
+      const ts = req('typescript') as TypeScriptCompilerLike;
+      if (ts && typeof ts.transpileModule === 'function') {
+        return ts;
+      }
+    } catch {
+      // Try next resolution root
+    }
+  }
+  return undefined;
+}
+
 /**
- * Registers a lightweight Node ESM resolve hook (Node 22.15+/24+/26+) so projects using
- * `"moduleResolution": "Bundler"` (extensionless relative `.ts` imports like `./auth`)
- * or TypeScript `.js`-to-`.ts` imports load cleanly from the CLI.
+ * Registers lightweight Node ESM hooks (Node 22.15+/24+/26+) so projects using:
+ * - `"moduleResolution": "Bundler"` (extensionless relative `.ts` imports like `./auth`)
+ * - TypeScript `.js`-to-`.ts` imports
+ * - `tsconfig.json` `paths` aliases (e.g. `@/*`)
+ * - TypeScript syntax unsupported by Node's strip-only mode (e.g. `enum`, `namespace`)
+ * all load cleanly from the CLI.
  */
 export function ensureTsResolveHook(): void {
   if (tsResolveHookRegistered) return;
@@ -84,6 +302,7 @@ export function ensureTsResolveHook(): void {
           context: NodeResolveContext,
           nextResolve: NodeNextResolve,
         ) => { readonly url: string; readonly shortCircuit?: boolean };
+        load?: (url: string, context: NodeLoadContext, nextLoad: NodeNextLoad) => NodeLoadResult;
       }) => void;
     }
   ).registerHooks;
@@ -93,37 +312,51 @@ export function ensureTsResolveHook(): void {
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (
-        (specifier.startsWith('./') || specifier.startsWith('../')) &&
-        context.parentURL?.startsWith('file://')
-      ) {
+      if (context.parentURL?.startsWith('file://')) {
         const parentDir = path.dirname(fileURLToPath(context.parentURL));
-        const base = path.resolve(parentDir, specifier);
 
-        if (!/\.(ts|mts|cts|js|mjs|cjs|json)$/i.test(specifier)) {
-          for (const candidate of [
-            `${base}.ts`,
-            `${base}.mts`,
-            `${base}.js`,
-            `${base}.mjs`,
-            path.join(base, 'index.ts'),
-            path.join(base, 'index.mts'),
-            path.join(base, 'index.js'),
-            path.join(base, 'index.mjs'),
-          ]) {
-            if (existsSync(candidate)) {
-              return { url: pathToFileURL(candidate).href, shortCircuit: true };
-            }
+        if (specifier.startsWith('./') || specifier.startsWith('../')) {
+          const base = path.resolve(parentDir, specifier);
+          const candidate = resolveTsFileCandidate(base, specifier);
+          if (candidate) {
+            return { url: pathToFileURL(candidate).href, shortCircuit: true };
           }
-        } else if (specifier.endsWith('.js') && !existsSync(base)) {
-          const tsCandidate = `${base.slice(0, -3)}.ts`;
-          if (existsSync(tsCandidate)) {
-            return { url: pathToFileURL(tsCandidate).href, shortCircuit: true };
+        } else if (!specifier.startsWith('node:') && !specifier.startsWith('file:')) {
+          const aliasCandidate = resolveTsconfigPathAlias(specifier, parentDir);
+          if (aliasCandidate) {
+            return { url: pathToFileURL(aliasCandidate).href, shortCircuit: true };
           }
         }
       }
 
       return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      try {
+        return nextLoad(url, context);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX' && url.startsWith('file://')) {
+          const filePath = fileURLToPath(url);
+          const ts = loadTypeScriptCompiler(filePath);
+          if (ts) {
+            const source = readFileSync(filePath, 'utf8');
+            const transpiled = ts.transpileModule(source, {
+              compilerOptions: {
+                module: ts.ModuleKind.ESNext,
+                target: ts.ScriptTarget.ES2022,
+              },
+              fileName: filePath,
+            });
+            return {
+              format: 'module',
+              source: transpiled.outputText,
+              shortCircuit: true,
+            };
+          }
+        }
+        throw err;
+      }
     },
   });
 }
@@ -385,7 +618,7 @@ async function findSeedEntry(rootDir: string): Promise<string> {
 
 async function tryLoadDb(rootDir: string, seedDir: string): Promise<unknown> {
   for (const rel of DB_CANDIDATES) {
-    const full = rel.startsWith('..') ? path.resolve(seedDir, rel) : path.join(rootDir, rel);
+    const full = rel.startsWith('.') ? path.resolve(seedDir, rel) : path.join(rootDir, rel);
     if (!(await pathExists(full))) continue;
     try {
       const mod = await importModule(full);

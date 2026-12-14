@@ -219,7 +219,6 @@ const PERSON_NAME_KEYS = [
 const PRODUCT_NAME_KEYS = [
   'product_name',
   'item_name',
-  'plan_name',
   'package_name',
   'service_name',
   'category_name',

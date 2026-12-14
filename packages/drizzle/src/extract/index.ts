@@ -36,6 +36,7 @@ interface RawDrizzleColumn {
   readonly notNull?: boolean;
   readonly isUnique?: boolean;
   readonly hasDefault?: boolean;
+  readonly default?: unknown;
   readonly autoIncrement?: boolean;
   readonly generatedIdentity?: unknown;
   readonly enumValues?: readonly string[];
@@ -341,6 +342,12 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       const primaryKey = Boolean(col.primary) || pkColNames.has(col.name);
       const unique = Boolean(col.isUnique) || primaryKey || singleUniqueSqlCols.has(col.name);
       const foreignKey = singleFkBySqlCol.get(col.name);
+      const literalDefault =
+        typeof col.default === 'string' ||
+        typeof col.default === 'number' ||
+        typeof col.default === 'boolean'
+          ? col.default
+          : undefined;
 
       return {
         name: col.name,
@@ -351,6 +358,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
         unique,
         autoIncrement: isAutoIncrementColumn(col),
         hasDefault: Boolean(col.hasDefault) || isAutoIncrementColumn(col),
+        ...(literalDefault !== undefined ? { defaultValue: literalDefault } : {}),
         ...(foreignKey ? { foreignKey } : {}),
       };
     });

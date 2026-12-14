@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   executeInspectCommand,
@@ -9,6 +11,8 @@ import {
   loadWorkspace,
   runCli,
 } from './index.ts';
+
+const execFileAsync = promisify(execFile);
 
 const EXAMPLE_CWD = path.resolve(import.meta.dirname, '../../../examples/hono-drizzle');
 
@@ -219,6 +223,77 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
       expect(explicitCode).toBe(0);
       const explicitReport = JSON.parse(logs[0] ?? '{}') as { totalColumns: number };
       expect(explicitReport.totalColumns).toBe(3);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('loads schemas containing TypeScript enums and tsconfig.json path aliases under native Node', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'thulir-cli-enum-alias-'));
+
+    try {
+      const sqliteCore = path.resolve(
+        import.meta.dirname,
+        '../../drizzle/node_modules/drizzle-orm/sqlite-core/index.js',
+      );
+      const cliEntry = path.resolve(import.meta.dirname, './index.ts');
+      await mkdir(path.join(tmpDir, 'lib/db'), { recursive: true });
+      await writeFile(
+        path.join(tmpDir, 'tsconfig.json'),
+        JSON.stringify({
+          compilerOptions: {
+            baseUrl: '.',
+            paths: {
+              '@/*': ['./*'],
+            },
+          },
+        }),
+      );
+      await writeFile(
+        path.join(tmpDir, 'lib/db/enums.ts'),
+        `
+        export enum ActivityKind {
+          SIGN_IN = 'SIGN_IN',
+          SIGN_OUT = 'SIGN_OUT',
+        }
+        `,
+      );
+      await writeFile(
+        path.join(tmpDir, 'lib/db/schema.ts'),
+        `
+        import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
+        import { ActivityKind } from '@/lib/db/enums';
+
+        export const logs = sqliteTable('activity_logs', {
+          id: text('id').primaryKey(),
+          action: text('action').notNull().default(ActivityKind.SIGN_IN),
+          timestamp: text('timestamp').notNull(),
+        });
+
+        export enum InlineStatus {
+          OPEN = 'OPEN',
+          CLOSED = 'CLOSED',
+        }
+        `,
+      );
+      await writeFile(
+        path.join(tmpDir, 'drizzle.config.ts'),
+        `export default { schema: './lib/db/schema.ts', dialect: 'sqlite' };\n`,
+      );
+
+      const { stdout } = await execFileAsync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `import { runCli } from ${JSON.stringify(cliEntry)}; process.exit(await runCli(['inspect', '--json', '--cwd', ${JSON.stringify(tmpDir)}]));`,
+      ]);
+      const report = JSON.parse(stdout) as {
+        totalColumns: number;
+        highConfidenceCount: number;
+        lowConfidenceCount: number;
+      };
+      expect(report.totalColumns).toBe(3);
+      expect(report.highConfidenceCount).toBe(3);
+      expect(report.lowConfidenceCount).toBe(0);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

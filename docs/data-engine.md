@@ -20,11 +20,13 @@ Static `thulir inspect` runs the exact same precedence logic so your audit outpu
 
 ## 2. Built-In Coherent Row Heuristics
 
-When no override, factory, matcher, or dataset claims a column, `resolveBuiltinRule` inspects table context and sibling columns together:
+When no override, factory, matcher, or dataset claims a column, `resolveBuiltinRule` inspects schema constraints, table context, and sibling columns together:
 
-- **Table-aware `name`**: `organizations.name` → `company.name()`, `users.name` → `person.fullName()`, `products.name` → `commerce.productName()`, plus project/country/state/city tables.
-- **Identity coherence**: `(firstName, lastName)` → `fullName`, `email`, `username`; `(name | title)` → `slug`.
-- **Temporal coherence**: `updatedAt >= createdAt`; `endsAt | endDate > startsAt | startDate`; nullable `deletedAt`/`archivedAt` → `null`; nullable `completedAt`/`shippedAt`/`deliveredAt`/`publishedAt` react to sibling `status`.
+- **Schema constraints & SQL types**: Extracts SQL `CHECK (col IN (...))` enums alongside native Postgres/MySQL/SQLite enums, formats Postgres/MySQL string-mode `decimal`/`numeric` values to scale, handles Postgres `.array()` columns (`enum[]`, `uuid[]`, `*_tokens`, `*_urls`, `*_emails`, `tags`/`scopes`/`permissions`), wires composite foreign keys coherently, and preserves literal SQL string `.default('...')` values instead of overwriting them with generic text.
+- **Table-aware `name`**: `organizations`/`teams` → `company.name()`, `users`/`members` → `person.fullName()`, `products`/`items` → `commerce.productName()`, `projects`/`events`/`workshops`/`tasks`/`tickets`/`rooms` → project/event titles, plus country/state/city tables.
+- **Identity, Auth, SaaS & Billing**: `(firstName, lastName)` → `fullName`, `email`, `username`; `(name | title)` → `slug`; auth columns (`providerId`, `issuer`, `scope`, `passwordHash`, tokens, verification identifiers); SaaS columns (`plan_name`, `role`, `subscription_status`, `invitations.status`); prefixed Stripe identifiers (`cus_`, `sub_`, `prod_`, `price_`, `pi_`, `in_`, `ch_`, `cs_test_`, `acct_`, `evt_`); reference/transaction codes (`*_ref`, `transaction_id`).
+- **Temporal & Lifecycle coherence**: `timestamp` / `*_timestamp` and ISO date/time strings stored in `text()`; `updatedAt >= createdAt`; `endsAt | endDate > startsAt | startDate`; nullable `deletedAt`/`archivedAt` → `null`; nullable `completedAt`/`shippedAt`/`deliveredAt`/`publishedAt` react to sibling `status`.
+- **Content, Media, Storage & Numeric**: object storage keys (`file_key`, `s3_key`, `r2_key`, `object_key`), image URLs & image noun columns (`*_screenshot`, `*_image`, `*_logo`), MIME types, venues/locations, educational institutions, and numeric conventions (`*_cents`, `amount`, `price`, `quantity`, `copies`, `rating`, `percentage`, `port`, `lat`/`lng`).
 - **Unique collision salting**: Derived `email`, `username`, and `slug` columns append deterministic suffixes within `maxLength` on collision without mutating already-resolved `firstName`/`name`.
 - **Conservative fallback**: Ambiguous domain columns (`gstin`, `code`, `taxId`) intentionally fall back to low-confidence SQL primitives so `thulir inspect --low-only` flags them.
 

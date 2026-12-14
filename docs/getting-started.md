@@ -14,9 +14,9 @@ Using Cursor, Claude Code, Antigravity, or Copilot? Paste this prompt to let you
 Set up Thulir (`thulir`) for deterministic database seeding in this Drizzle ORM project.
 Read the docs at https://thulir.pages.dev/llms-full.txt first, then:
 1. Install `thulir` as a dev dependency using this repo's package manager.
-2. Inspect our existing Drizzle schema and DB setup (if this project uses Cloudflare D1, set `dbLimits: { maxParams: 100 }` and create `scripts/seed.ts` with Wrangler's `getPlatformProxy()`).
+2. Run `npx thulir inspect` right away (zero-config via `drizzle.config.ts`, or `--schema <path>`) to audit the existing Drizzle schema, and check the DB setup (if this project uses Cloudflare D1, set `dbLimits: { maxParams: 100 }` and create `scripts/seed.ts` with Wrangler's `getPlatformProxy()`).
 3. Create `src/seed.ts` with a `local-dev` scenario covering our core tables and foreign keys, with a fixed `referenceDate`.
-4. Run `npx thulir inspect` and `npx thulir validate`, adding factories or matchers only for columns that need custom rules.
+4. Run `npx thulir inspect --low-only` and `npx thulir validate`, adding factories or matchers only for columns that need custom rules.
 5. Preview the plan without writing to the database and show me the summary.
 ```
 
@@ -55,6 +55,10 @@ deno add -D npm:thulir
 :::
 
 Requires Node.js >= 20 (or Bun / Deno / Cloudflare Workers) and `drizzle-orm >= 0.30.0`.
+
+::: tip Preview your schema before writing any seed code
+Right after installing, you can run `npx thulir inspect` (or `npx thulir inspect --schema ./src/db/schema.ts`) to see how Thulir maps every column from your `drizzle.config.ts` — before creating `src/seed.ts`.
+:::
 
 ---
 

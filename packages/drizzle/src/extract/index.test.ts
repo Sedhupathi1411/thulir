@@ -220,6 +220,22 @@ describe('extractDrizzleSchema', () => {
     });
   });
 
+  it('extracts literal default values while ignoring SQL expression defaults', () => {
+    const accounts = pgTable('accounts', {
+      id: uuid('id').primaryKey(),
+      role: pgText('role').notNull().default('member'),
+      retries: pgInt('retries').notNull().default(0),
+      createdAt: pgTimestamp('created_at').notNull().defaultNow(),
+    });
+
+    const extracted = extractDrizzleSchema({ accounts });
+    const meta = extracted.schema.tables.get('accounts');
+    expect(meta?.columns.find((c) => c.name === 'role')?.defaultValue).toBe('member');
+    expect(meta?.columns.find((c) => c.name === 'retries')?.defaultValue).toBe(0);
+    expect(meta?.columns.find((c) => c.name === 'created_at')?.defaultValue).toBeUndefined();
+    expect(meta?.columns.find((c) => c.name === 'created_at')?.hasDefault).toBe(true);
+  });
+
   it('rejects mixed dialects or empty schema input', () => {
     const pg = pgTable('a', { id: pgInt('id').primaryKey() });
     const sq = sqliteTable('b', { id: sqliteInt('id').primaryKey() });

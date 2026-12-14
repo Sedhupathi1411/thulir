@@ -54,7 +54,9 @@ npx thulir validate staging
 
 ### `thulir inspect`
 
-Shows how every column in your schema will be generated — distinguishing columns that get **realistic values automatically** (via a factory, matcher, dataset, FK, enum, or built-in heuristic like `email`/`slug`) from domain-specific columns (like `gstin` or `taxCode`) that fall back to **generic placeholder values** (`low` confidence).
+Shows how every column in your schema will be generated — distinguishing columns that get **realistic values automatically** (via a factory, matcher, dataset, FK, enum, literal SQL default, or built-in heuristic like `email`/`slug`/`stripeCustomerId`) from domain-specific columns (like `gstin` or `taxCode`) that fall back to **generic placeholder values** (`low` confidence).
+
+Works **zero-config** even before you create a seed entry file: if no Thulir seed entry exists yet, `thulir inspect` reads your `drizzle.config.ts` (`schema` field) automatically, or you can point directly at a schema file or folder with `--schema <path>`.
 
 ```text
 TABLE          COLUMN  SOURCE        CONFIDENCE  REASON
@@ -68,8 +70,11 @@ Summary: 3/4 high confidence, 1 low confidence.
 ```
 
 ```bash
-# Print full column report across all tables
+# Print full column report across all tables (reads seed entry or drizzle.config.ts)
 npx thulir inspect
+
+# Inspect a schema directly without drizzle.config.ts or a seed file
+npx thulir inspect --schema ./src/db/schema.ts
 
 # Show only columns falling back to generic placeholders
 npx thulir inspect --low-only
@@ -83,17 +88,26 @@ Use `--low-only` to spot the handful of domain-specific columns worth adding a m
 
 ---
 
-## Workspace Auto-Discovery
+## Workspace Auto-Discovery & TypeScript Support
 
-The CLI searches for your seed entry in order:
-`src/seed/index.ts`, `src/seed.ts`, `seed/index.ts`, `seed.ts`, `drizzle/seed.ts` (and `.mts`/`.js`/`.mjs` variants).
+The CLI searches for your Thulir seed entry in order:
+`src/seed/index.ts`, `src/seed.ts`, `seed/index.ts`, `seed.ts`, `drizzle/seed.ts`, `lib/db/seed.ts`, `src/lib/db/seed.ts`, `src/db/seed.ts`, `db/seed.ts` (and `.mts`/`.js`/`.mjs` variants).
+
+Pre-existing non-Thulir `seed.ts` scripts (files that do not import `thulir` or call `createThulir`) are safely skipped and never executed.
 
 From that entry it:
 
 1. Loads the exported `createThulir(...)` instance.
 2. If `factories: './factories'` is configured, discovers and registers all exported factories in that folder (ignoring `*.test.*`, `*.spec.*`, `*.d.ts`, and `_`-prefixed helpers).
 3. Collects all exported `ScenarioDefinition`s from the seed entry and any sibling `scenarios/` directory.
-4. Resolves the exported Drizzle `db` instance from the seed entry or sibling `../db/index.ts` / `src/db/index.ts`.
+4. Resolves the exported Drizzle `db` instance from the seed entry or standard paths (`./drizzle.ts`, `./index.ts`, `../db/index.ts`, `../db/drizzle.ts`, `src/db/index.ts`, `src/db/drizzle.ts`, `lib/db/drizzle.ts`, `lib/db/index.ts`, `db/index.ts`).
+
+The CLI registers lightweight Node ESM hooks so modern TypeScript projects load cleanly out of the box:
+
+- `"moduleResolution": "Bundler"` extensionless relative `.ts` imports and TypeScript `.js`-to-`.ts` imports
+- `tsconfig.json` `paths` aliases (such as `@/*`)
+- TypeScript syntax unsupported by Node's strip-only mode (such as `enum` and `namespace`), automatically transpiled via your workspace's `typescript` compiler
+- Clean process exit after `thulir run` even when pooled drivers (`postgres.js`, `pg`, `mysql2`) hold open sockets
 
 ---
 

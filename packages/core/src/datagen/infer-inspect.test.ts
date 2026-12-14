@@ -980,4 +980,74 @@ describe('inspectSchema', () => {
     expect(byCol.get('code')).toMatchObject({ source: 'sql_fallback', confidence: 'low' });
     expect(report.lowConfidenceColumns.map((c) => c.column)).toEqual(['gstin', 'code']);
   });
+
+  it('infers SaaS columns (plan_name, role, subscription_status, invitations.status, Stripe IDs, timestamp) and literal SQL string defaults', () => {
+    const planCol = col({ name: 'plan_name', propertyName: 'planName' });
+    const subStatusCol = col({ name: 'subscription_status', propertyName: 'subscriptionStatus' });
+    const cusCol = col({ name: 'stripe_customer_id', propertyName: 'stripeCustomerId' });
+    const subCol = col({ name: 'stripe_subscription_id', propertyName: 'stripeSubscriptionId' });
+    const prodCol = col({ name: 'stripe_product_id', propertyName: 'stripeProductId' });
+    const themeCol = col({ name: 'theme', hasDefault: true, defaultValue: 'light' });
+    const teamsTable = makeTable('teams', [
+      col({ name: 'id', dataType: { kind: 'integer' }, primaryKey: true, autoIncrement: true }),
+      planCol,
+      subStatusCol,
+      cusCol,
+      subCol,
+      prodCol,
+      themeCol,
+    ]);
+
+    const roleCol = col({ name: 'role' });
+    const invStatusCol = col({ name: 'status', hasDefault: true, defaultValue: 'pending' });
+    const invitationsTable = makeTable('invitations', [
+      col({ name: 'id', dataType: { kind: 'integer' }, primaryKey: true, autoIncrement: true }),
+      roleCol,
+      invStatusCol,
+    ]);
+
+    const tsCol = col({ name: 'timestamp', dataType: { kind: 'datetime' } });
+    const logsTable = makeTable('activity_logs', [
+      col({ name: 'id', dataType: { kind: 'integer' }, primaryKey: true, autoIncrement: true }),
+      tsCol,
+    ]);
+
+    const schema: SchemaMeta = {
+      tables: new Map([
+        ['teams', teamsTable],
+        ['invitations', invitationsTable],
+        ['activity_logs', logsTable],
+      ]),
+    };
+
+    const report = inspectSchema(schema);
+    expect(report.lowConfidenceCount).toBe(0);
+
+    const now = new Date(DEFAULT_REFERENCE_DATE.getTime());
+    const ctx = {
+      faker: createCellFaker(99, now),
+      now,
+      row: {},
+      attempt: 0,
+    };
+    const planVal = String(resolveBuiltinRule(teamsTable, planCol).generate(ctx));
+    const subStatusVal = String(resolveBuiltinRule(teamsTable, subStatusCol).generate(ctx));
+    const cusVal = String(resolveBuiltinRule(teamsTable, cusCol).generate(ctx));
+    const subVal = String(resolveBuiltinRule(teamsTable, subCol).generate(ctx));
+    const prodVal = String(resolveBuiltinRule(teamsTable, prodCol).generate(ctx));
+    const themeVal = String(resolveBuiltinRule(teamsTable, themeCol).generate(ctx));
+    const roleVal = String(resolveBuiltinRule(invitationsTable, roleCol).generate(ctx));
+    const invStatusVal = String(resolveBuiltinRule(invitationsTable, invStatusCol).generate(ctx));
+    const tsVal = resolveBuiltinRule(logsTable, tsCol).generate(ctx);
+
+    expect(['Free', 'Starter', 'Base', 'Pro', 'Plus', 'Team', 'Enterprise']).toContain(planVal);
+    expect(['active', 'trialing', 'past_due', 'canceled']).toContain(subStatusVal);
+    expect(cusVal).toMatch(/^cus_[A-Za-z0-9]{14}$/);
+    expect(subVal).toMatch(/^sub_[A-Za-z0-9]{14}$/);
+    expect(prodVal).toMatch(/^prod_[A-Za-z0-9]{14}$/);
+    expect(themeVal).toBe('light');
+    expect(['owner', 'admin', 'member']).toContain(roleVal);
+    expect(['pending', 'accepted', 'expired', 'revoked']).toContain(invStatusVal);
+    expect(tsVal).toBeInstanceOf(Date);
+  });
 });

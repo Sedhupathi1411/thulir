@@ -1,5 +1,10 @@
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
-import { applyUniqueSalt, clampString, matchesExactOrSuffix } from './utils.ts';
+import {
+  applyUniqueSalt,
+  clampString,
+  matchesExactOrSuffix,
+  normalizedTableInfo,
+} from './utils.ts';
 
 const DESCRIPTIVE_SUFFIXES = [
   'bio',
@@ -45,8 +50,18 @@ const COMMON_MIME_TYPES = [
   'text/plain',
 ] as const;
 
+const SAAS_PLAN_NAMES = ['Free', 'Starter', 'Base', 'Pro', 'Plus', 'Team', 'Enterprise'] as const;
+
+const SAAS_ROLES = ['owner', 'admin', 'member'] as const;
+
+const SUBSCRIPTION_STATUSES = ['active', 'active', 'trialing', 'past_due', 'canceled'] as const;
+
+const INVITATION_STATUSES = ['pending', 'accepted', 'expired', 'revoked'] as const;
+
+const INVITATION_TABLE_NAMES = new Set(['invitation', 'invitations', 'invite', 'invites']);
+
 export function resolveContentHeuristic(
-  { key }: HeuristicInput,
+  { table, column, key }: HeuristicInput,
   maxLength?: number,
 ): InferredColumnRule | undefined {
   if (matchesExactOrSuffix(key, ['job_title', 'occupation', 'designation'])) {
@@ -225,6 +240,61 @@ export function resolveContentHeuristic(
         const base = `/${faker.word.noun().toLowerCase()}/${faker.word.noun().toLowerCase()}`;
         return applyUniqueSalt(base, attempt, '-', maxLength);
       },
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['plan_name', 'tier_name', 'subscription_plan'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'SaaS plan name',
+      generate: ({ faker, attempt }) =>
+        applyUniqueSalt(faker.helpers.arrayElement(SAAS_PLAN_NAMES), attempt, ' ', maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['subscription_status', 'billing_status'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'subscription status',
+      generate: ({ faker }) =>
+        clampString(faker.helpers.arrayElement(SUBSCRIPTION_STATUSES), maxLength),
+    };
+  }
+
+  if (
+    key === 'invitation_status' ||
+    key === 'invite_status' ||
+    (key === 'status' &&
+      (() => {
+        const { joined, last } = normalizedTableInfo(table);
+        return INVITATION_TABLE_NAMES.has(joined) || INVITATION_TABLE_NAMES.has(last);
+      })())
+  ) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'invitation status',
+      generate: ({ faker }) =>
+        clampString(faker.helpers.arrayElement(INVITATION_STATUSES), maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['role', 'user_role', 'member_role', 'team_role', 'org_role'])) {
+    const defaultRole =
+      typeof column.defaultValue === 'string' && column.defaultValue.length > 0
+        ? column.defaultValue
+        : undefined;
+    const pool: readonly string[] =
+      defaultRole && !(SAAS_ROLES as readonly string[]).includes(defaultRole)
+        ? [defaultRole, ...SAAS_ROLES]
+        : SAAS_ROLES;
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'user / member role',
+      generate: ({ faker }) => clampString(faker.helpers.arrayElement(pool), maxLength),
     };
   }
 

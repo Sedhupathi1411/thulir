@@ -45,6 +45,20 @@ plan.add(userFactory.traits.admin.traits.suspended, { orgId: acme });
 - **`children(table, viaColumn?)`**: Aggregate linked child rows (`totalCents: ({ children }) => children(orderItems).reduce(...)`).
 - **`async` generators**: Async helpers like `hashPassword()` work directly inside any column rule.
 
+::: tip Fast sign-in-able dev passwords
+Password hashers (`bcrypt`, `scrypt`, `argon2`) are intentionally slow per call. Hash a single dev password once at module load and reuse it across all seeded users so seeding stays fast and every account can sign in locally:
+
+```ts
+const defaultPasswordHash = await hashPassword(process.env.SEED_PASSWORD ?? 'password123');
+
+export const userFactory = defineFactory(users, {
+  columns: {
+    passwordHash: () => defaultPasswordHash,
+  },
+});
+```
+:::
+
 ---
 
 ## 2. Project-Wide Matchers (`matchers`)
@@ -53,11 +67,13 @@ Define repeated column conventions once in `createThulir` instead of repeating t
 
 ```ts
 // src/seed/index.ts
+const defaultPasswordHash = await hashPassword(process.env.SEED_PASSWORD ?? 'password123');
+
 export const thulir = createThulir({
   schema,
   matchers: [
     // Exact propertyName or SQL column name
-    { name: 'password', match: 'passwordHash', generate: () => hashPassword('demo123') },
+    { name: 'password', match: 'passwordHash', generate: () => defaultPasswordHash },
     // RegExp (matched against both propertyName and SQL name)
     {
       name: 'money',
@@ -66,9 +82,9 @@ export const thulir = createThulir({
     },
     // Predicate `(column, table) => boolean`
     {
-      name: 'stripe-ids',
-      match: (col, tbl) => tbl.name === 'organizations' && col.propertyName.startsWith('stripe'),
-      generate: ({ faker }) => `cus_${faker.string.alphanumeric(14)}`,
+      name: 'tax-codes',
+      match: (col, tbl) => tbl.name === 'organizations' && col.propertyName === 'taxCode',
+      generate: ({ faker }) => `TAX-${faker.string.alphanumeric({ length: 8, casing: 'upper' })}`,
     },
   ],
 });

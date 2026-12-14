@@ -27,6 +27,7 @@ export interface ColumnMeta {
   readonly unique: boolean;
   readonly autoIncrement: boolean;
   readonly hasDefault: boolean;
+  readonly defaultValue?: string | number | boolean;
   readonly foreignKey?: ForeignKeyMeta;
 }
 

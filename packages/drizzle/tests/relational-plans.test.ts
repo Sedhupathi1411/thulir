@@ -837,5 +837,45 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     expect(seededAttendees).toHaveLength(3);
     expect(seededRegs).toHaveLength(3);
     expect(new Set(seededRegs.map((r) => `${r.eventId}:${r.attendeeId}`)).size).toBe(3);
+
+    // 4. fillRemaining wires non-unique nullable FKs when parent table rows are available
+    const teamsTbl = sqliteTable('teams', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+    });
+    const membersTbl = sqliteTable('members', {
+      id: text('id').primaryKey(),
+      email: text('email').notNull().unique(),
+    });
+    const activityTbl = sqliteTable('activity_logs', {
+      id: text('id').primaryKey(),
+      teamId: text('team_id')
+        .notNull()
+        .references(() => teamsTbl.id),
+      memberId: text('member_id').references(() => membersTbl.id),
+    });
+
+    const nullableFkDdl = `
+      CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE members (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+      CREATE TABLE activity_logs (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL REFERENCES teams(id),
+        member_id TEXT REFERENCES members(id)
+      );
+    `;
+    const nullableFkSchema = { teamsTbl, membersTbl, activityTbl };
+    const { db: nullableFkDb } = createSqliteHarness(nullableFkDdl, nullableFkSchema);
+    const nullableFkThulir = createThulir({ schema: nullableFkSchema, seed: 'nullable-fk-v1' });
+    const nullableFkScenario = nullableFkThulir.defineScenario('fill-nullable-fk', (p) => {
+      p.fillRemaining({ count: 3 });
+    });
+    await nullableFkThulir.runScenario(nullableFkDb, nullableFkScenario, { mode: 'reset' });
+
+    const seededMembers = await nullableFkDb.select().from(membersTbl);
+    const seededLogs = await nullableFkDb.select().from(activityTbl);
+    const memberIds = new Set(seededMembers.map((m) => m.id));
+    expect(seededLogs).toHaveLength(3);
+    expect(seededLogs.every((l) => l.memberId !== null && memberIds.has(l.memberId))).toBe(true);
   });
 });

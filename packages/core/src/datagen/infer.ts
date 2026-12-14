@@ -235,6 +235,20 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     if (arrayRule) return arrayRule;
   }
 
+  if (
+    column.dataType.kind === 'string' &&
+    typeof column.defaultValue === 'string' &&
+    !column.unique
+  ) {
+    const literalDefault = column.defaultValue;
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: `SQL default (${JSON.stringify(literalDefault)})`,
+      generate: () => literalDefault,
+    };
+  }
+
   return {
     confidence: 'low',
     source: 'sql_fallback',
