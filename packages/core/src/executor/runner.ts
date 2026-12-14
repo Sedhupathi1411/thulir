@@ -61,6 +61,7 @@ interface PendingDeferredFkEdge {
   readonly fkColumnProp: string;
   readonly targetRowId: string;
   readonly targetTable: string;
+  readonly targetColumn?: string;
 }
 
 interface PendingDeferredFkValue {
@@ -75,11 +76,22 @@ function resolveTargetColumnKey(
   table: TableMeta,
   fkColumnProp: string,
   targetTableName: string,
+  explicitTargetCol?: string,
 ): string {
   const fkCol = table.columns.find(
     (c) => c.propertyName === fkColumnProp || c.name === fkColumnProp,
   );
-  const targetSqlCol = fkCol?.foreignKey?.targetColumn;
+  let targetSqlCol = explicitTargetCol ?? fkCol?.foreignKey?.targetColumn;
+  if (!targetSqlCol && fkCol) {
+    for (const cfk of table.compositeForeignKeys ?? []) {
+      if (cfk.targetTable !== targetTableName) continue;
+      const idx = cfk.columns.findIndex((c) => c === fkCol.name || c === fkCol.propertyName);
+      if (idx >= 0 && cfk.targetColumns[idx]) {
+        targetSqlCol = cfk.targetColumns[idx];
+        break;
+      }
+    }
+  }
   const targetTable = schema.tables.get(targetTableName);
   if (targetTable && targetSqlCol) {
     const match = targetTable.columns.find(
@@ -257,6 +269,7 @@ export async function executePlan(
               table,
               edge.fkColumn,
               edge.targetTable,
+              edge.targetColumn,
             );
             if (targetKey in parentRow) {
               row[edge.fkColumn] = parentRow[targetKey];
@@ -324,6 +337,7 @@ export async function executePlan(
                 fkColumnProp: edge.fkColumn,
                 targetRowId: edge.targetRowId,
                 targetTable: edge.targetTable,
+                targetColumn: edge.targetColumn,
               });
               continue;
             }
@@ -336,6 +350,7 @@ export async function executePlan(
               table,
               edge.fkColumn,
               edge.targetTable,
+              edge.targetColumn,
             );
             const targetVal = parentRow?.[targetKey];
             if (targetVal === undefined) {
@@ -540,6 +555,7 @@ export async function executePlan(
             table,
             edge.fkColumnProp,
             edge.targetTable,
+            edge.targetColumn,
           );
           let patch = fkPatchByRowId.get(edge.rowId);
           if (!patch) {

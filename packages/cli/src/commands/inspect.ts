@@ -1,8 +1,9 @@
 import type { ColumnInspectEntry, InspectReport } from '@thulir/core';
-import { loadWorkspace } from '../loader.ts';
+import { hasSeedEntry, loadSchemaDirectly, loadWorkspace } from '../loader.ts';
 
 export interface InspectCommandOptions {
   readonly cwd?: string;
+  readonly schema?: string;
   readonly json?: boolean;
   readonly lowOnly?: boolean;
 }
@@ -55,8 +56,11 @@ export function formatInspectReport(report: InspectReport, lowOnly = false): str
 }
 
 export async function executeInspectCommand(options?: InspectCommandOptions): Promise<number> {
-  const workspace = await loadWorkspace(options?.cwd);
-  const report = workspace.thulir.inspect();
+  const cwd = options?.cwd;
+  const report =
+    options?.schema || !(await hasSeedEntry(cwd))
+      ? (await loadSchemaDirectly(cwd, options?.schema)).thulir.inspect()
+      : (await loadWorkspace(cwd)).thulir.inspect();
   const lowOnly = options?.lowOnly ?? false;
 
   if (options?.json) {

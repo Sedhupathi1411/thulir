@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -156,5 +156,66 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
     });
     expect(okCode).toBe(0);
     expect(logs.join('\n')).toContain('Seeded scenario "local-dev"');
+  });
+
+  it('supports zero-config inspect via drizzle.config.ts, --schema, and bundler-style extensionless TS imports', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'thulir-cli-zero-config-'));
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((msg: unknown) => {
+      logs.push(String(msg));
+    });
+
+    try {
+      const sqliteCore = path.resolve(
+        import.meta.dirname,
+        '../../drizzle/node_modules/drizzle-orm/sqlite-core/index.js',
+      );
+      await mkdir(path.join(tmpDir, 'src/db/schema'), { recursive: true });
+      await writeFile(
+        path.join(tmpDir, 'src/db/schema/users.ts'),
+        `
+        import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
+        export const users = sqliteTable('users', {
+          id: text('id').primaryKey(),
+          email: text('email').notNull(),
+          createdAt: text('created_at').notNull(),
+        });
+        `,
+      );
+      // Bundler-style extensionless relative export (no .ts suffix)
+      await writeFile(path.join(tmpDir, 'src/db/schema/index.ts'), `export * from './users';\n`);
+      await writeFile(
+        path.join(tmpDir, 'drizzle.config.ts'),
+        `export default { schema: './src/db/schema/index.ts', dialect: 'sqlite' };\n`,
+      );
+
+      // 1. Auto-detect drizzle.config.ts without any src/seed.ts
+      const autoCode = await runCli(['inspect', '--json', '--cwd', tmpDir]);
+      expect(autoCode).toBe(0);
+      const autoReport = JSON.parse(logs[0] ?? '{}') as {
+        totalColumns: number;
+        highConfidenceCount: number;
+        lowConfidenceCount: number;
+      };
+      expect(autoReport.totalColumns).toBe(3);
+      expect(autoReport.highConfidenceCount).toBe(3);
+      expect(autoReport.lowConfidenceCount).toBe(0);
+
+      // 2. Explicit --schema flag
+      logs.length = 0;
+      const explicitCode = await runCli([
+        'inspect',
+        '--schema',
+        './src/db/schema/index.ts',
+        '--json',
+        '--cwd',
+        tmpDir,
+      ]);
+      expect(explicitCode).toBe(0);
+      const explicitReport = JSON.parse(logs[0] ?? '{}') as { totalColumns: number };
+      expect(explicitReport.totalColumns).toBe(3);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -4,7 +4,14 @@ import { executeInspectCommand, type InspectCommandOptions } from './commands/in
 import { executeRunCommand, type RunCommandOptions } from './commands/run.ts';
 import { executeValidateCommand, type ValidateCommandOptions } from './commands/validate.ts';
 
-export { discoverFactories, type LoadedWorkspace, loadWorkspace } from './loader.ts';
+export {
+  discoverFactories,
+  ensureTsResolveHook,
+  hasSeedEntry,
+  type LoadedWorkspace,
+  loadSchemaDirectly,
+  loadWorkspace,
+} from './loader.ts';
 export {
   checkProductionTarget,
   type ProdGuardInput,
@@ -33,6 +40,7 @@ export interface ParsedCliArgs {
   readonly showSamples: boolean;
   readonly json: boolean;
   readonly lowOnly: boolean;
+  readonly schema?: string;
   readonly cwd?: string;
 }
 
@@ -46,6 +54,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let showSamples = false;
   let json = false;
   let lowOnly = false;
+  let schema: string | undefined;
   let cwd: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -69,6 +78,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       }
     } else if (arg === '--seed' && argv[i + 1]) {
       seed = argv[++i];
+    } else if (arg === '--schema' && argv[i + 1]) {
+      schema = argv[++i];
     } else if (arg === '--cwd' && argv[i + 1]) {
       cwd = argv[++i];
     } else if (!arg.startsWith('-')) {
@@ -82,7 +93,19 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
-  return { command, target, mode, seed, dryRun, allowProd, showSamples, json, lowOnly, cwd };
+  return {
+    command,
+    target,
+    mode,
+    seed,
+    dryRun,
+    allowProd,
+    showSamples,
+    json,
+    lowOnly,
+    schema,
+    cwd,
+  };
 }
 
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
@@ -110,6 +133,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         '  --allow-prod         Bypass production target safety guard',
         '  --low-only           Show only low-confidence columns (inspect)',
         '  --json               Output machine-readable JSON (inspect)',
+        '  --schema <path>      Drizzle schema file or directory (inspect, auto-reads drizzle.config.*)',
         '  --cwd <path>         Working directory',
       ].join('\n'),
     );
@@ -157,6 +181,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   if (command === 'inspect') {
     return executeInspectCommand({
       cwd: parsed.cwd,
+      schema: parsed.schema,
       json: parsed.json,
       lowOnly: parsed.lowOnly,
     });

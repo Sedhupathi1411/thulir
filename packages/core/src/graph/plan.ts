@@ -2,7 +2,12 @@ import { type AnyDataset, matchDataset } from '../factory/dataset.ts';
 import { type ColumnMatcher, matchColumn } from '../factory/matcher.ts';
 import type { FactoryDefinition, FactoryRegistry } from '../factory/types.ts';
 import { topologicalSort } from '../schema/topo.ts';
-import type { ColumnMeta, SchemaMeta, TableMeta } from '../schema/types.ts';
+import type {
+  ColumnMeta,
+  CompositeForeignKeyMeta,
+  SchemaMeta,
+  TableMeta,
+} from '../schema/types.ts';
 import {
   deriveCellSeed,
   deriveConnectSeed,
@@ -22,6 +27,7 @@ import {
   type PickFromRef,
   type PlanNode,
   ROW_REF_SYMBOL,
+  ROWS_REF_SYMBOL,
   type RowPlanNode,
   type RowRef,
   type RowSource,
@@ -492,6 +498,41 @@ export interface SynthesizeAutoParentsOptions {
   readonly datasets?: readonly AnyDataset[];
 }
 
+function findCompositeFkForColumn(
+  table: TableMeta,
+  col: ColumnMeta,
+  targetTable?: string,
+): { readonly cfk: CompositeForeignKeyMeta; readonly colIndex: number } | undefined {
+  for (const cfk of table.compositeForeignKeys ?? []) {
+    if (targetTable && cfk.targetTable !== targetTable) continue;
+    const idx = cfk.columns.findIndex((c) => c === col.name || c === col.propertyName);
+    if (idx >= 0) {
+      return { cfk, colIndex: idx };
+    }
+  }
+  return undefined;
+}
+
+function collectTopLevelTableRefs(nodes: readonly PlanNode[]): Map<string, (RowRef | RowsRef)[]> {
+  const refsByTable = new Map<string, (RowRef | RowsRef)[]>();
+  const push = (tableName: string, ref: RowRef | RowsRef): void => {
+    const list = refsByTable.get(tableName) ?? [];
+    list.push(ref);
+    refsByTable.set(tableName, list);
+  };
+
+  for (const node of nodes) {
+    if (node.kind === 'add' || node.kind === 'upsert') {
+      push(node.tableName, { [ROW_REF_SYMBOL]: true, id: node.id, tableName: node.tableName });
+    } else if (node.kind === 'addMany' && !node.forEachSource) {
+      push(node.tableName, { [ROWS_REF_SYMBOL]: true, id: node.id, tableName: node.tableName });
+    } else if (node.kind === 'upsertMany') {
+      push(node.tableName, { [ROWS_REF_SYMBOL]: true, id: node.id, tableName: node.tableName });
+    }
+  }
+  return refsByTable;
+}
+
 export function synthesizeAutoParents(
   graph: PlanGraph,
   schema: SchemaMeta,
@@ -502,22 +543,72 @@ export function synthesizeAutoParents(
   const mentionedTables = new Set<string>();
   collectMentionedTables(workingNodes, mentionedTables);
 
-  // 1. Apply opt-in fillRemaining for any unmentioned schema tables first
+  // 1. Apply opt-in fillRemaining for any unmentioned schema tables first,
+  //    wiring child FKs across already-available top-level / fillRemaining parents
+  //    instead of spawning extra `$auto_*` orphan rows.
   if (graph.fillRemaining) {
+    const availableRefsByTable = collectTopLevelTableRefs(workingNodes);
     const missing = Array.from(schema.tables.keys()).filter((t) => !mentionedTables.has(t));
     if (missing.length > 0) {
       const { order } = topologicalSort(schema, missing);
       for (const tableName of order) {
         mentionedTables.add(tableName);
+        const table = schema.tables.get(tableName);
+        const fillOverrides: Record<string, unknown> = {};
+        const boundCols = new Set<string>();
+
+        if (table) {
+          // Wire required composite FKs first (bind first column to pickFrom; companions follow same row)
+          for (const cfk of table.compositeForeignKeys ?? []) {
+            if (cfk.targetTable === tableName) continue;
+            const parentRefs = availableRefsByTable.get(cfk.targetTable);
+            if (!parentRefs || parentRefs.length === 0) continue;
+            const cfkCols = cfk.columns
+              .map((name) => findColumnByPropOrSqlName(table, name))
+              .filter((c): c is ColumnMeta => c !== undefined);
+            if (cfkCols.length !== cfk.columns.length) continue;
+            const allRequired = cfkCols.every((c) => !c.nullable && !c.hasDefault);
+            const anyBound = cfkCols.some((c) => boundCols.has(c.propertyName));
+            if (!allRequired || anyBound) continue;
+            const leadCol = cfkCols[0];
+            if (leadCol) {
+              fillOverrides[leadCol.propertyName] = {
+                [PICK_FROM_SYMBOL]: true,
+                source: parentRefs.length === 1 ? parentRefs[0] : [...parentRefs],
+              };
+              for (const c of cfkCols) boundCols.add(c.propertyName);
+            }
+          }
+
+          // Wire required single-column FKs to available parent rows
+          for (const col of table.columns) {
+            if (boundCols.has(col.propertyName)) continue;
+            if (!col.foreignKey || col.nullable || col.hasDefault) continue;
+            if (col.foreignKey.targetTable === tableName) continue;
+            const parentRefs = availableRefsByTable.get(col.foreignKey.targetTable);
+            if (!parentRefs || parentRefs.length === 0) continue;
+            fillOverrides[col.propertyName] = {
+              [PICK_FROM_SYMBOL]: true,
+              source: parentRefs.length === 1 ? parentRefs[0] : [...parentRefs],
+            };
+            boundCols.add(col.propertyName);
+          }
+        }
+
+        const fillId = `$fill_${tableName}`;
         workingNodes.push({
-          id: `$fill_${tableName}`,
+          id: fillId,
           kind: 'addMany',
           tableName,
           factory: factories.get(tableName),
           count: graph.fillRemaining.count,
           groupPath: ['$fillRemaining'],
+          overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
           autoSynthesized: true,
         });
+        const list = availableRefsByTable.get(tableName) ?? [];
+        list.push({ [ROWS_REF_SYMBOL]: true, id: fillId, tableName });
+        availableRefsByTable.set(tableName, list);
       }
     }
   }
@@ -542,9 +633,25 @@ export function synthesizeAutoParents(
     visitingAuto.add(tableName);
     const table = schema.tables.get(tableName);
     const overrides: Record<string, unknown> = {};
+    const boundCols = new Set<string>();
 
     if (table) {
+      for (const cfk of table.compositeForeignKeys ?? []) {
+        if (cfk.targetTable === tableName || !schema.tables.has(cfk.targetTable)) continue;
+        const cfkCols = cfk.columns
+          .map((name) => findColumnByPropOrSqlName(table, name))
+          .filter((c): c is ColumnMeta => c !== undefined);
+        if (cfkCols.length !== cfk.columns.length) continue;
+        if (!cfkCols.every((c) => !c.nullable && !c.hasDefault)) continue;
+        const leadCol = cfkCols[0];
+        if (leadCol && !boundCols.has(leadCol.propertyName)) {
+          overrides[leadCol.propertyName] = ensureAutoParent(cfk.targetTable);
+          for (const c of cfkCols) boundCols.add(c.propertyName);
+        }
+      }
+
       for (const col of table.columns) {
+        if (boundCols.has(col.propertyName)) continue;
         if (
           col.foreignKey &&
           !col.nullable &&
@@ -553,6 +660,7 @@ export function synthesizeAutoParents(
           schema.tables.has(col.foreignKey.targetTable)
         ) {
           overrides[col.propertyName] = ensureAutoParent(col.foreignKey.targetTable);
+          boundCols.add(col.propertyName);
         }
       }
     }
@@ -613,8 +721,35 @@ export function synthesizeAutoParents(
     nodeFactory?: FactoryDefinition,
   ): Readonly<Record<string, unknown>> | undefined => {
     let patched: Record<string, unknown> | undefined;
+    const boundCompositeCols = new Set<string>();
+
+    // Handle composite foreign keys first so companion columns share a single parent row
+    for (const cfk of table.compositeForeignKeys ?? []) {
+      if (cfk.targetTable === table.name || !schema.tables.has(cfk.targetTable)) continue;
+      const cfkCols = cfk.columns
+        .map((name) => findColumnByPropOrSqlName(table, name))
+        .filter((c): c is ColumnMeta => c !== undefined);
+      if (cfkCols.length !== cfk.columns.length) continue;
+
+      const anyExplicit = cfkCols.some((c) => hasExplicitColumnOverride(table, overrides, c));
+      if (anyExplicit || ancestorTables.includes(cfk.targetTable)) {
+        for (const c of cfkCols) boundCompositeCols.add(c.propertyName);
+        continue;
+      }
+
+      if (!cfkCols.every((c) => !c.nullable && !c.hasDefault)) continue;
+      const leadCol = cfkCols[0];
+      if (!leadCol) continue;
+
+      if (!patched) {
+        patched = { ...(overrides ?? {}) };
+      }
+      patched[leadCol.propertyName] = ensureAutoParent(cfk.targetTable);
+      for (const c of cfkCols) boundCompositeCols.add(c.propertyName);
+    }
 
     for (const col of table.columns) {
+      if (boundCompositeCols.has(col.propertyName)) continue;
       if (!col.foreignKey || col.nullable || col.hasDefault) continue;
       if (col.foreignKey.targetTable === table.name) continue;
       if (!schema.tables.has(col.foreignKey.targetTable)) continue;
@@ -787,6 +922,33 @@ export function expandPlan(
     const boundFkProps = new Set<string>(edges.map((e) => e.fkColumn));
     const cleanedOverrides: Record<string, unknown> = {};
 
+    const bindCompositeCompanions = (
+      col: ColumnMeta | undefined,
+      targetTable: string,
+      targetRowId: string,
+    ): void => {
+      if (!col) return;
+      const found = findCompositeFkForColumn(table, col, targetTable);
+      if (!found) return;
+      for (let i = 0; i < found.cfk.columns.length; i++) {
+        const companionName = found.cfk.columns[i];
+        const targetColName = found.cfk.targetColumns[i];
+        if (!companionName || !targetColName) continue;
+        const companionCol = findColumnByPropOrSqlName(table, companionName);
+        const companionProp = companionCol?.propertyName ?? companionName;
+        if (boundFkProps.has(companionProp)) continue;
+        // Skip if explicitly overridden in overrides
+        if (companionCol && hasExplicitColumnOverride(table, overrides, companionCol)) continue;
+        edges.push({
+          fkColumn: companionProp,
+          targetTable: found.cfk.targetTable,
+          targetColumn: targetColName,
+          targetRowId,
+        });
+        boundFkProps.add(companionProp);
+      }
+    };
+
     for (const [key, value] of Object.entries(overrides)) {
       const col = findColumnByPropOrSqlName(table, key);
       const colProp = col?.propertyName ?? key;
@@ -799,12 +961,22 @@ export function expandPlan(
             `RowRef "${value.id}" (table "${value.tableName}") referenced by "${table.name}.${key}" was not declared before use`,
           );
         }
+        const compositeMatch = col
+          ? findCompositeFkForColumn(table, col, value.tableName)
+          : undefined;
+        const resolvedTargetTable =
+          compositeMatch?.cfk.targetTable ?? col?.foreignKey?.targetTable ?? value.tableName;
+        const resolvedTargetCol = compositeMatch
+          ? compositeMatch.cfk.targetColumns[compositeMatch.colIndex]
+          : col?.foreignKey?.targetColumn;
         edges.push({
           fkColumn: colProp,
-          targetTable: col?.foreignKey?.targetTable ?? value.tableName,
+          targetTable: resolvedTargetTable,
+          ...(resolvedTargetCol ? { targetColumn: resolvedTargetCol } : {}),
           targetRowId,
         });
         boundFkProps.add(colProp);
+        bindCompositeCompanions(col, resolvedTargetTable, targetRowId);
       } else if (isPickFromRef(value)) {
         const candidates = resolveSourceRowIds(value.source, scopeRowIds);
         if (candidates.length === 0) {
@@ -821,12 +993,21 @@ export function expandPlan(
         });
         const targetRowId = pickDeterministic(candidates, pickSeed);
         const targetSpec = rowsById.get(targetRowId);
+        const pickedTable = targetSpec?.tableName ?? '';
+        const compositeMatch = col ? findCompositeFkForColumn(table, col, pickedTable) : undefined;
+        const resolvedTargetTable =
+          compositeMatch?.cfk.targetTable ?? col?.foreignKey?.targetTable ?? pickedTable;
+        const resolvedTargetCol = compositeMatch
+          ? compositeMatch.cfk.targetColumns[compositeMatch.colIndex]
+          : col?.foreignKey?.targetColumn;
         edges.push({
           fkColumn: colProp,
-          targetTable: col?.foreignKey?.targetTable ?? targetSpec?.tableName ?? '',
+          targetTable: resolvedTargetTable,
+          ...(resolvedTargetCol ? { targetColumn: resolvedTargetCol } : {}),
           targetRowId,
         });
         boundFkProps.add(colProp);
+        bindCompositeCompanions(col, resolvedTargetTable, targetRowId);
       } else {
         cleanedOverrides[key] = value;
         boundFkProps.add(colProp);
@@ -841,6 +1022,30 @@ export function expandPlan(
         continue;
       }
       handledAncestorTables.add(anc.tableName);
+
+      // Inherit composite foreign keys targeting this ancestor as a coherent tuple
+      const matchingCompositeFks = (table.compositeForeignKeys ?? []).filter(
+        (cfk) => cfk.targetTable === anc.tableName,
+      );
+      if (matchingCompositeFks.length === 1 && matchingCompositeFks[0]) {
+        const cfk = matchingCompositeFks[0];
+        for (let cIdx = 0; cIdx < cfk.columns.length; cIdx++) {
+          const colName = cfk.columns[cIdx];
+          const targetColName = cfk.targetColumns[cIdx];
+          if (!colName || !targetColName) continue;
+          const colMeta = findColumnByPropOrSqlName(table, colName);
+          const colProp = colMeta?.propertyName ?? colName;
+          if (!boundFkProps.has(colProp)) {
+            edges.push({
+              fkColumn: colProp,
+              targetTable: anc.tableName,
+              targetColumn: targetColName,
+              targetRowId: anc.rowId,
+            });
+            boundFkProps.add(colProp);
+          }
+        }
+      }
 
       const matchingFks = table.columns.filter((c) => c.foreignKey?.targetTable === anc.tableName);
       if (matchingFks.length === 1) {

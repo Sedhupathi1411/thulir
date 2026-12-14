@@ -203,11 +203,22 @@ function resolveTargetColumnProp(
   table: TableMeta,
   fkColumnProp: string,
   targetTableName: string,
+  explicitTargetCol?: string,
 ): string {
   const fkCol = table.columns.find(
     (c) => c.propertyName === fkColumnProp || c.name === fkColumnProp,
   );
-  const targetSqlCol = fkCol?.foreignKey?.targetColumn;
+  let targetSqlCol = explicitTargetCol ?? fkCol?.foreignKey?.targetColumn;
+  if (!targetSqlCol && fkCol) {
+    for (const cfk of table.compositeForeignKeys ?? []) {
+      if (cfk.targetTable !== targetTableName) continue;
+      const idx = cfk.columns.findIndex((c) => c === fkCol.name || c === fkCol.propertyName);
+      if (idx >= 0 && cfk.targetColumns[idx]) {
+        targetSqlCol = cfk.targetColumns[idx];
+        break;
+      }
+    }
+  }
   const targetTable = schema.tables.get(targetTableName);
   if (targetTable && targetSqlCol) {
     const match = targetTable.columns.find(
@@ -247,6 +258,7 @@ function buildAdjacencyIndex(
           table,
           fkColumnProp,
           rawEdge.targetTable,
+          rawEdge.targetColumn,
         );
 
         const edge: GraphEdge = {

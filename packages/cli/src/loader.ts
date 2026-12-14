@@ -1,8 +1,11 @@
-import { readdir, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import * as nodeModule from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FactoryDefinition, ScenarioDefinition } from '@thulir/core';
 import {
+  createThulir,
   type DrizzlePlan,
   THULIR_INTERNALS,
   type ThulirInstance,
@@ -45,8 +48,85 @@ const DB_CANDIDATES = [
   'src/db.ts',
 ] as const;
 
+const DRIZZLE_CONFIG_CANDIDATES = [
+  'drizzle.config.ts',
+  'drizzle.config.mts',
+  'drizzle.config.js',
+  'drizzle.config.mjs',
+] as const;
+
 const MODULE_EXT_PATTERN = /\.(ts|mts|js|mjs)$/i;
 const IGNORED_FILE_PATTERN = /(\.(test|spec|d)\.(ts|mts|js|mjs)$|^_)/i;
+
+let tsResolveHookRegistered = false;
+
+interface NodeResolveContext {
+  readonly parentURL?: string;
+}
+
+type NodeNextResolve = (
+  specifier: string,
+  context?: NodeResolveContext,
+) => { readonly url: string; readonly shortCircuit?: boolean };
+
+/**
+ * Registers a lightweight Node ESM resolve hook (Node 22.15+/24+/26+) so projects using
+ * `"moduleResolution": "Bundler"` (extensionless relative `.ts` imports like `./auth`)
+ * or TypeScript `.js`-to-`.ts` imports load cleanly from the CLI.
+ */
+export function ensureTsResolveHook(): void {
+  if (tsResolveHookRegistered) return;
+  const registerHooks = (
+    nodeModule as {
+      registerHooks?: (hooks: {
+        resolve: (
+          specifier: string,
+          context: NodeResolveContext,
+          nextResolve: NodeNextResolve,
+        ) => { readonly url: string; readonly shortCircuit?: boolean };
+      }) => void;
+    }
+  ).registerHooks;
+
+  if (typeof registerHooks !== 'function') return;
+  tsResolveHookRegistered = true;
+
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        context.parentURL?.startsWith('file://')
+      ) {
+        const parentDir = path.dirname(fileURLToPath(context.parentURL));
+        const base = path.resolve(parentDir, specifier);
+
+        if (!/\.(ts|mts|cts|js|mjs|cjs|json)$/i.test(specifier)) {
+          for (const candidate of [
+            `${base}.ts`,
+            `${base}.mts`,
+            `${base}.js`,
+            `${base}.mjs`,
+            path.join(base, 'index.ts'),
+            path.join(base, 'index.mts'),
+            path.join(base, 'index.js'),
+            path.join(base, 'index.mjs'),
+          ]) {
+            if (existsSync(candidate)) {
+              return { url: pathToFileURL(candidate).href, shortCircuit: true };
+            }
+          }
+        } else if (specifier.endsWith('.js') && !existsSync(base)) {
+          const tsCandidate = `${base.slice(0, -3)}.ts`;
+          if (existsSync(tsCandidate)) {
+            return { url: pathToFileURL(tsCandidate).href, shortCircuit: true };
+          }
+        }
+      }
+
+      return nextResolve(specifier, context);
+    },
+  });
+}
 
 async function pathExists(filePath: string): Promise<boolean> {
   try {
@@ -138,8 +218,114 @@ function isDrizzleLikeDb(value: unknown): boolean {
 }
 
 async function importModule(filePath: string): Promise<Record<string, unknown>> {
+  ensureTsResolveHook();
   const url = pathToFileURL(filePath).href;
   return (await import(url)) as Record<string, unknown>;
+}
+
+function parseSchemaPathsFromDrizzleConfigText(source: string): readonly string[] {
+  const arrayMatch = /\bschema\s*:\s*\[([^\]]+)\]/s.exec(source);
+  if (arrayMatch?.[1]) {
+    const items: string[] = [];
+    for (const m of arrayMatch[1].matchAll(/['"]([^'"]+)['"]/g)) {
+      if (m[1]) items.push(m[1]);
+    }
+    if (items.length > 0) return items;
+  }
+
+  const singleMatch = /\bschema\s*:\s*['"]([^'"]+)['"]/.exec(source);
+  if (singleMatch?.[1]) {
+    return [singleMatch[1]];
+  }
+  return [];
+}
+
+async function resolveDrizzleConfigSchemas(rootDir: string): Promise<readonly string[]> {
+  for (const rel of DRIZZLE_CONFIG_CANDIDATES) {
+    const full = path.join(rootDir, rel);
+    if (!(await pathExists(full))) continue;
+
+    try {
+      const mod = await importModule(full);
+      const cfg = (mod.default ?? mod) as { schema?: unknown };
+      if (typeof cfg.schema === 'string') {
+        return [cfg.schema];
+      }
+      if (Array.isArray(cfg.schema)) {
+        const list = cfg.schema.filter((v): v is string => typeof v === 'string');
+        if (list.length > 0) return list;
+      }
+    } catch {
+      // Fallback to lightweight static parsing if drizzle-kit isn't resolvable
+    }
+
+    try {
+      const raw = await readFile(full, 'utf8');
+      const parsed = parseSchemaPathsFromDrizzleConfigText(raw);
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+  return [];
+}
+
+export async function loadSchemaDirectly(
+  cwd = process.cwd(),
+  schemaPathOverride?: string,
+): Promise<{ readonly thulir: ThulirInstance; readonly schemaPaths: readonly string[] }> {
+  const rootDir = path.resolve(cwd);
+  const rawTargets = schemaPathOverride
+    ? [schemaPathOverride]
+    : await resolveDrizzleConfigSchemas(rootDir);
+
+  if (rawTargets.length === 0) {
+    throw new Error(
+      `Could not locate a Drizzle schema under "${rootDir}". Pass --schema <path>, add drizzle.config.ts, or create a seed entry file (e.g. src/seed.ts).`,
+    );
+  }
+
+  const filesToImport: string[] = [];
+  for (const target of rawTargets) {
+    // Strip trailing glob patterns like `src/db/schema/*` or `src/db/schema/*.ts`
+    const cleaned = target.replace(/\/\*+(?:\.[a-z0-9]+)?$/i, '');
+    const resolved = path.resolve(rootDir, cleaned);
+    if (await isDirectory(resolved)) {
+      filesToImport.push(...(await collectModuleFiles(resolved)));
+    } else if (await pathExists(resolved)) {
+      filesToImport.push(resolved);
+    } else {
+      throw new Error(`Schema path "${target}" (resolved to "${resolved}") does not exist`);
+    }
+  }
+
+  if (filesToImport.length === 0) {
+    throw new Error(`No schema module files found for: ${rawTargets.join(', ')}`);
+  }
+
+  const mergedSchema: Record<string, unknown> = {};
+  let exportIndex = 0;
+  for (const file of filesToImport) {
+    const mod = await importModule(file);
+    for (const [key, value] of Object.entries(mod)) {
+      if (value === null || typeof value !== 'object') continue;
+      const exportKey = key in mergedSchema ? `${key}_${exportIndex++}` : key;
+      mergedSchema[exportKey] = value;
+    }
+  }
+
+  const thulir = createThulir({ schema: mergedSchema });
+  return { thulir, schemaPaths: filesToImport };
+}
+
+export async function hasSeedEntry(cwd = process.cwd()): Promise<boolean> {
+  const rootDir = path.resolve(cwd);
+  for (const rel of ENTRY_CANDIDATES) {
+    if (await pathExists(path.join(rootDir, rel))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function discoverFactories(

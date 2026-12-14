@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   mysqlEnum,
   int as mysqlInt,
@@ -21,6 +22,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import {
+  check as sqliteCheck,
   integer as sqliteInt,
   real as sqliteReal,
   sqliteTable,
@@ -161,6 +163,38 @@ describe('extractDrizzleSchema', () => {
     expect(meta?.columns.find((c) => c.name === 'kind')?.dataType).toEqual({
       kind: 'enum',
       variants: ['physical', 'digital'],
+    });
+  });
+
+  it('extracts SQL check() IN (...) enum constraints while ignoring non-enum checks', () => {
+    const photos = sqliteTable(
+      'photos',
+      {
+        id: sqliteText('id').primaryKey(),
+        kind: sqliteText('kind').notNull(),
+        status: sqliteText('status').notNull(),
+        email: sqliteText('email').notNull(),
+      },
+      (t) => [
+        sqliteCheck('kind_chk', sql`${t.kind} IN ('main', 'side')`),
+        sqliteCheck('status_chk', sql`status IN ('draft', 'published', 'archived')`),
+        sqliteCheck('email_lower_chk', sql`email = lower(email)`),
+      ],
+    );
+
+    const extracted = extractDrizzleSchema({ photos });
+    const meta = extracted.schema.tables.get('photos');
+    expect(meta?.columns.find((c) => c.name === 'kind')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['main', 'side'],
+    });
+    expect(meta?.columns.find((c) => c.name === 'status')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['draft', 'published', 'archived'],
+    });
+    expect(meta?.columns.find((c) => c.name === 'email')?.dataType).toEqual({
+      kind: 'string',
+      maxLength: undefined,
     });
   });
 

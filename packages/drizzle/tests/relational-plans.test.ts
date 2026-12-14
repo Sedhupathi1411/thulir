@@ -2,10 +2,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { eq } from 'drizzle-orm';
 import {
   type AnySQLiteColumn,
+  foreignKey,
   integer,
   primaryKey,
   sqliteTable,
   text,
+  uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { describe, expect, it } from 'vitest';
@@ -685,5 +687,108 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
       expect(mergedRes.users.find((u) => u.id === bUser.id)).toEqual(bUser);
     }
     expect(mergedRes.audits).toEqual(bRes.audits);
+  });
+
+  it('wires composite foreign keys coherently and distributes fillRemaining child FKs without orphan auto-parents', async () => {
+    const tenants = sqliteTable('tenants', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+    });
+
+    const tenantProducts = sqliteTable(
+      'tenant_products',
+      {
+        id: text('id').primaryKey(),
+        tenantId: text('tenant_id')
+          .notNull()
+          .references(() => tenants.id),
+        name: text('name').notNull(),
+      },
+      (t) => [uniqueIndex('tenant_products_tenant_id_uidx').on(t.tenantId, t.id)],
+    );
+
+    const productVariants = sqliteTable(
+      'product_variants',
+      {
+        id: text('id').primaryKey(),
+        tenantId: text('tenant_id').notNull(),
+        productId: text('product_id').notNull(),
+        size: text('size').notNull(),
+        mrp: integer('mrp').notNull(),
+      },
+      (t) => [
+        foreignKey({
+          columns: [t.tenantId, t.productId],
+          foreignColumns: [tenantProducts.tenantId, tenantProducts.id],
+        }),
+      ],
+    );
+
+    const compositeDdl = `
+      CREATE TABLE tenants (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL
+      );
+      CREATE TABLE tenant_products (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id),
+        name TEXT NOT NULL,
+        UNIQUE(tenant_id, id)
+      );
+      CREATE TABLE product_variants (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        size TEXT NOT NULL,
+        mrp INTEGER NOT NULL,
+        FOREIGN KEY (tenant_id, product_id) REFERENCES tenant_products(tenant_id, id)
+      );
+    `;
+
+    const compositeSchema = { tenants, tenantProducts, productVariants };
+
+    // 1. Scoped forEach + explicit single-column companion binding on composite FK
+    const { db } = createSqliteHarness(compositeDdl, compositeSchema);
+    const thulir = createThulir({ schema: compositeSchema, seed: 'cfk-v1' });
+
+    const plan = thulir.createPlan(db);
+    const tList = plan.addMany(tenants, 2);
+    plan.forEach(tList, () => {
+      const pList = plan.addMany(tenantProducts, 2);
+      plan.forEach(pList, () => {
+        // Scoped inheritance binds BOTH tenantId and productId from the same product row
+        plan.add(productVariants);
+      });
+      // Explicit binding on productId auto-binds companion tenantId from the same product row
+      plan.add(productVariants, { productId: plan.pickFrom(pList) });
+    });
+    await plan.push({ mode: 'reset' });
+
+    const seededProducts = await db.select().from(tenantProducts);
+    const seededVariants = await db.select().from(productVariants);
+    expect(seededProducts).toHaveLength(4);
+    expect(seededVariants).toHaveLength(6);
+    const productTenantById = new Map(seededProducts.map((p) => [p.id, p.tenantId]));
+    for (const v of seededVariants) {
+      expect(productTenantById.get(v.productId)).toBe(v.tenantId);
+    }
+
+    // 2. fillRemaining({ count: 3 }) produces exact counts (3/3/3) with ZERO extra $auto_* orphan parents!
+    const fillScenario = thulir.defineScenario('fill-all', (p) => {
+      p.fillRemaining({ count: 3 });
+    });
+    await thulir.runScenario(db, fillScenario, { mode: 'reset' });
+
+    const fillTenants = await db.select().from(tenants);
+    const fillProducts = await db.select().from(tenantProducts);
+    const fillVariants = await db.select().from(productVariants);
+
+    expect(fillTenants).toHaveLength(3);
+    expect(fillProducts).toHaveLength(3);
+    expect(fillVariants).toHaveLength(3);
+    const fillProductTenantById = new Map(fillProducts.map((p) => [p.id, p.tenantId]));
+    for (const v of fillVariants) {
+      expect(fillProductTenantById.get(v.productId)).toBe(v.tenantId);
+    }
   });
 });

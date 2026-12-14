@@ -111,6 +111,7 @@ export interface ValidationIssue {
 export interface ExpandedRowEdge {
   readonly fkColumn: string;
   readonly targetTable: string;
+  readonly targetColumn?: string;
   readonly targetRowId: string;
 }
 

@@ -53,6 +53,13 @@ interface RawForeignKeyRef {
   readonly foreignColumns: readonly RawDrizzleColumn[];
 }
 
+interface RawCheckConstraint {
+  readonly name?: string;
+  readonly value?: {
+    readonly queryChunks?: readonly unknown[];
+  };
+}
+
 interface RawTableConfig {
   readonly columns: readonly AnyColumn[];
   readonly foreignKeys: readonly { reference(): RawForeignKeyRef }[];
@@ -61,6 +68,7 @@ interface RawTableConfig {
   readonly indexes?: readonly {
     config: { unique?: boolean; columns?: readonly (RawDrizzleColumn | unknown)[] };
   }[];
+  readonly checks?: readonly RawCheckConstraint[];
 }
 
 export function getDrizzleTableName(table: Table): string {
@@ -92,9 +100,74 @@ function inferIntegerBytes(columnType: string): number | undefined {
   return 4;
 }
 
-function mapColumnDataType(col: RawDrizzleColumn): ColumnDataType {
+const CHECK_IN_ENUM_PATTERN =
+  /^[\s(]*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s+IN\s*\(\s*('(?:[^']|'')*'(?:\s*,\s*'(?:[^']|'')*')*)\s*\)[\s)]*$/i;
+
+function serializeDrizzleSqlChunks(chunks: readonly unknown[] | undefined): string {
+  if (!chunks) return '';
+  let out = '';
+  for (const chunk of chunks) {
+    if (typeof chunk === 'string') {
+      out += `'${chunk.replace(/'/g, "''")}'`;
+    } else if (typeof chunk === 'number') {
+      out += String(chunk);
+    } else if (typeof chunk === 'object' && chunk !== null) {
+      if ('value' in chunk && Array.isArray((chunk as { value: unknown }).value)) {
+        out += (chunk as { value: readonly unknown[] }).value.map(String).join('');
+      } else if (
+        'queryChunks' in chunk &&
+        Array.isArray((chunk as { queryChunks: unknown }).queryChunks)
+      ) {
+        out += serializeDrizzleSqlChunks(
+          (chunk as { queryChunks: readonly unknown[] }).queryChunks,
+        );
+      } else if ('name' in chunk && typeof (chunk as { name: unknown }).name === 'string') {
+        out += `"${(chunk as { name: string }).name}"`;
+      }
+    }
+  }
+  return out;
+}
+
+function extractCheckEnums(
+  checks: readonly RawCheckConstraint[] | undefined,
+): ReadonlyMap<string, readonly string[]> {
+  const result = new Map<string, readonly string[]>();
+  if (!checks) return result;
+
+  for (const check of checks) {
+    const sqlText = serializeDrizzleSqlChunks(check.value?.queryChunks).trim();
+    const match = CHECK_IN_ENUM_PATTERN.exec(sqlText);
+    if (!match) continue;
+    const colName = match[1];
+    const literalList = match[2];
+    if (!colName || !literalList) continue;
+
+    const variants: string[] = [];
+    for (const item of literalList.matchAll(/'((?:[^']|'')*)'/g)) {
+      const rawVal = item[1];
+      if (rawVal !== undefined) {
+        variants.push(rawVal.replace(/''/g, "'"));
+      }
+    }
+    if (variants.length > 0 && !result.has(colName)) {
+      result.set(colName, variants);
+    }
+  }
+
+  return result;
+}
+
+function mapColumnDataType(
+  col: RawDrizzleColumn,
+  checkEnumVariants?: readonly string[],
+): ColumnDataType {
   if (col.enumValues && col.enumValues.length > 0) {
     return { kind: 'enum', variants: [...col.enumValues] };
+  }
+
+  if (checkEnumVariants && checkEnumVariants.length > 0) {
+    return { kind: 'enum', variants: [...checkEnumVariants] };
   }
 
   const ct = col.columnType;
@@ -259,6 +332,8 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       }
     }
 
+    const checkEnumsBySqlCol = extractCheckEnums(config.checks);
+
     const columns: ColumnMeta[] = config.columns.map((rawCol) => {
       const col = rawCol as unknown as RawDrizzleColumn;
       const propertyName = propertyNameBySqlName.get(col.name) ?? col.name;
@@ -269,7 +344,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       return {
         name: col.name,
         propertyName,
-        dataType: mapColumnDataType(col),
+        dataType: mapColumnDataType(col, checkEnumsBySqlCol.get(col.name)),
         nullable: !col.notNull && !primaryKey,
         primaryKey,
         unique,

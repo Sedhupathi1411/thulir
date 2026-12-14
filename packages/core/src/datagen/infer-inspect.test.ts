@@ -224,6 +224,568 @@ describe('resolveBuiltinRule coherent row heuristics', () => {
     expect(completedDone).toBeInstanceOf(Date);
     expect(completedDone.getTime()).toBeGreaterThanOrEqual(createdAt.getTime());
   });
+
+  it('matches prefixed compound columns and prefixed status lifecycle coherence', () => {
+    const createdAt = new Date('2025-02-01T00:00:00.000Z');
+    const approvedAtCol = col({
+      name: 'approved_at',
+      propertyName: 'approvedAt',
+      dataType: { kind: 'datetime' },
+      nullable: true,
+    });
+    const leaderPhoneCol = col({ name: 'leader_phone', propertyName: 'leaderPhone' });
+    const billingEmailCol = col({ name: 'billing_email', propertyName: 'billingEmail' });
+    const screenshotUrlCol = col({
+      name: 'payment_screenshot_url',
+      propertyName: 'paymentScreenshotUrl',
+    });
+    const txnIdCol = col({
+      name: 'payment_transaction_id',
+      propertyName: 'paymentTransactionId',
+    });
+    const leaderCollegeCol = col({ name: 'leader_college', propertyName: 'leaderCollege' });
+    const leaderDeptCol = col({ name: 'leader_department', propertyName: 'leaderDepartment' });
+    const leaderYearCol = col({
+      name: 'leader_year',
+      propertyName: 'leaderYear',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+
+    const teams = makeTable('team', [
+      col({ name: 'name' }),
+      col({
+        name: 'payment_status',
+        propertyName: 'paymentStatus',
+        dataType: { kind: 'enum', variants: ['pending', 'approved', 'rejected'] },
+      }),
+      approvedAtCol,
+      col({ name: 'created_at', propertyName: 'createdAt', dataType: { kind: 'datetime' } }),
+      leaderPhoneCol,
+      billingEmailCol,
+      screenshotUrlCol,
+      txnIdCol,
+      leaderCollegeCol,
+      leaderDeptCol,
+      leaderYearCol,
+    ]);
+
+    const approvedRule = resolveBuiltinRule(teams, approvedAtCol);
+    expect(approvedRule.confidence).toBe('high');
+    expect(approvedRule.reason).toContain('row.paymentStatus');
+    expect(
+      approvedRule.generate({
+        faker,
+        now,
+        row: { paymentStatus: 'rejected', createdAt },
+        table: teams,
+        column: approvedAtCol,
+        attempt: 0,
+      }),
+    ).toBeNull();
+
+    const approvedDate = approvedRule.generate({
+      faker,
+      now,
+      row: { paymentStatus: 'approved', createdAt },
+      table: teams,
+      column: approvedAtCol,
+      attempt: 0,
+    }) as Date;
+    expect(approvedDate).toBeInstanceOf(Date);
+    expect(approvedDate.getTime()).toBeGreaterThanOrEqual(createdAt.getTime());
+
+    expect(resolveBuiltinRule(teams, leaderPhoneCol)).toMatchObject({
+      confidence: 'high',
+      reason: 'phone number',
+    });
+    expect(resolveBuiltinRule(teams, billingEmailCol)).toMatchObject({
+      confidence: 'high',
+      reason: 'email address',
+    });
+
+    const screenshotVal = resolveBuiltinRule(teams, screenshotUrlCol).generate({
+      faker,
+      now,
+      row: {},
+      table: teams,
+      column: screenshotUrlCol,
+      attempt: 0,
+    }) as string;
+    expect(screenshotVal).toMatch(/^https?:\/\//);
+
+    const txnVal = resolveBuiltinRule(teams, txnIdCol).generate({
+      faker,
+      now,
+      row: {},
+      table: teams,
+      column: txnIdCol,
+      attempt: 0,
+    }) as string;
+    expect(txnVal).toMatch(/^TXN-[A-Z0-9]{12}$/);
+
+    expect(resolveBuiltinRule(teams, leaderCollegeCol).confidence).toBe('high');
+    expect(resolveBuiltinRule(teams, leaderDeptCol).confidence).toBe('high');
+
+    const yearVal = resolveBuiltinRule(teams, leaderYearCol).generate({
+      faker,
+      now,
+      row: {},
+      table: teams,
+      column: leaderYearCol,
+      attempt: 0,
+    }) as number;
+    expect(yearVal).toBeGreaterThanOrEqual(2020);
+    expect(yearVal).toBeLessThanOrEqual(2026);
+  });
+
+  it('infers common web and auth library columns (tokens, userAgent, image, expiry, flags)', () => {
+    const createdAt = new Date('2025-03-01T00:00:00.000Z');
+    const userImageCol = col({ name: 'image' });
+    const emailVerifiedCol = col({
+      name: 'email_verified',
+      propertyName: 'emailVerified',
+      dataType: { kind: 'boolean' },
+    });
+    const isDeletedCol = col({
+      name: 'is_deleted',
+      propertyName: 'isDeleted',
+      dataType: { kind: 'boolean' },
+    });
+    const opaqueBoolCol = col({
+      name: 'flag_x',
+      propertyName: 'flagX',
+      dataType: { kind: 'boolean' },
+    });
+    const users = makeTable('user', [userImageCol, emailVerifiedCol, isDeletedCol, opaqueBoolCol]);
+
+    const avatarRule = resolveBuiltinRule(users, userImageCol);
+    expect(avatarRule.confidence).toBe('high');
+    expect(avatarRule.reason).toBe('avatar URL');
+    expect(
+      avatarRule.generate({
+        faker,
+        now,
+        row: {},
+        table: users,
+        column: userImageCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^https?:\/\//);
+
+    expect(resolveBuiltinRule(users, emailVerifiedCol).confidence).toBe('high');
+    expect(
+      resolveBuiltinRule(users, isDeletedCol).generate({
+        faker,
+        now,
+        row: {},
+        table: users,
+        column: isDeletedCol,
+        attempt: 0,
+      }),
+    ).toBe(false);
+    expect(resolveBuiltinRule(users, opaqueBoolCol).confidence).toBe('low');
+
+    const tokenCol = col({ name: 'token', unique: true });
+    const uaCol = col({ name: 'user_agent', propertyName: 'userAgent' });
+    const session = makeTable('session', [tokenCol, uaCol]);
+
+    const tokenVal = resolveBuiltinRule(session, tokenCol).generate({
+      faker,
+      now,
+      row: {},
+      table: session,
+      column: tokenCol,
+      attempt: 0,
+    }) as string;
+    expect(tokenVal).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(resolveBuiltinRule(session, uaCol).reason).toBe('HTTP User-Agent string');
+
+    const accessTokenCol = col({ name: 'access_token', propertyName: 'accessToken' });
+    const accessExpCol = col({
+      name: 'access_token_expires_at',
+      propertyName: 'accessTokenExpiresAt',
+      dataType: { kind: 'datetime' },
+      nullable: true,
+    });
+    const providerIdCol = col({ name: 'provider_id', propertyName: 'providerId' });
+    const accountIdCol = col({ name: 'account_id', propertyName: 'accountId' });
+    const issuerCol = col({ name: 'issuer' });
+    const scopeCol = col({ name: 'scope' });
+    const passwordCol = col({ name: 'password' });
+    const account = makeTable('account', [
+      col({ name: 'created_at', propertyName: 'createdAt', dataType: { kind: 'datetime' } }),
+      accessTokenCol,
+      accessExpCol,
+      providerIdCol,
+      accountIdCol,
+      issuerCol,
+      scopeCol,
+      passwordCol,
+    ]);
+
+    expect(resolveBuiltinRule(account, accessTokenCol).confidence).toBe('high');
+    const accessExpVal = resolveBuiltinRule(account, accessExpCol).generate({
+      faker,
+      now,
+      row: { createdAt },
+      table: account,
+      column: accessExpCol,
+      attempt: 0,
+    }) as Date;
+    expect(accessExpVal.getTime()).toBeGreaterThan(createdAt.getTime());
+
+    expect(['google', 'github', 'credential']).toContain(
+      resolveBuiltinRule(account, providerIdCol).generate({
+        faker,
+        now,
+        row: {},
+        table: account,
+        column: providerIdCol,
+        attempt: 0,
+      }),
+    );
+    expect(
+      resolveBuiltinRule(account, accountIdCol).generate({
+        faker,
+        now,
+        row: {},
+        table: account,
+        column: accountIdCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^[A-Za-z0-9]{16}$/);
+    expect(
+      resolveBuiltinRule(account, issuerCol).generate({
+        faker,
+        now,
+        row: {},
+        table: account,
+        column: issuerCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^https:\/\//);
+    expect(
+      resolveBuiltinRule(account, scopeCol).generate({
+        faker,
+        now,
+        row: {},
+        table: account,
+        column: scopeCol,
+        attempt: 0,
+      }),
+    ).toBe('openid profile email');
+    expect(
+      resolveBuiltinRule(account, passwordCol).generate({
+        faker,
+        now,
+        row: {},
+        table: account,
+        column: passwordCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^[a-f0-9]{16}:[a-f0-9]{48}$/);
+
+    const verifIdCol = col({ name: 'identifier' });
+    const verifValCol = col({ name: 'value' });
+    const verification = makeTable('verification', [verifIdCol, verifValCol]);
+    expect(resolveBuiltinRule(verification, verifIdCol).confidence).toBe('high');
+    expect(resolveBuiltinRule(verification, verifValCol).confidence).toBe('high');
+  });
+
+  it('infers realistic numeric heuristics for ratings, ports, prices, and coordinates', () => {
+    const ratingCol = col({ name: 'rating', dataType: { kind: 'decimal', scale: 1 } });
+    const portCol = col({ name: 'port', dataType: { kind: 'integer', bytes: 4 } });
+    const latCol = col({ name: 'latitude', dataType: { kind: 'decimal', scale: 6 } });
+    const lngCol = col({ name: 'longitude', dataType: { kind: 'decimal', scale: 6 } });
+    const priceCentsCol = col({
+      name: 'unit_price_cents',
+      propertyName: 'unitPriceCents',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+    const table = makeTable('listings', [ratingCol, portCol, latCol, lngCol, priceCentsCol]);
+
+    const rating = resolveBuiltinRule(table, ratingCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: ratingCol,
+      attempt: 0,
+    }) as number;
+    expect(rating).toBeGreaterThanOrEqual(1);
+    expect(rating).toBeLessThanOrEqual(5);
+
+    const port = resolveBuiltinRule(table, portCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: portCol,
+      attempt: 0,
+    }) as number;
+    expect(port).toBeGreaterThanOrEqual(1024);
+    expect(port).toBeLessThanOrEqual(65_535);
+
+    const lat = resolveBuiltinRule(table, latCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: latCol,
+      attempt: 0,
+    }) as number;
+    expect(lat).toBeGreaterThanOrEqual(-90);
+    expect(lat).toBeLessThanOrEqual(90);
+
+    const lng = resolveBuiltinRule(table, lngCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: lngCol,
+      attempt: 0,
+    }) as number;
+    expect(lng).toBeGreaterThanOrEqual(-180);
+    expect(lng).toBeLessThanOrEqual(180);
+
+    const priceCents = resolveBuiltinRule(table, priceCentsCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: priceCentsCol,
+      attempt: 0,
+    }) as number;
+    expect(priceCents).toBeGreaterThanOrEqual(100);
+    expect(priceCents).toBeLessThanOrEqual(50_000);
+  });
+
+  it('infers ISO-8601 text temporal columns, generic *_at, integer booleans, composite FKs, and commerce columns', () => {
+    const createdAt = '2025-04-01T10:00:00.000Z';
+    const createdAtCol = col({ name: 'created_at', propertyName: 'createdAt' });
+    const updatedAtCol = col({ name: 'updated_at', propertyName: 'updatedAt' });
+    const deletedAtCol = col({ name: 'deleted_at', propertyName: 'deletedAt', nullable: true });
+    const packedAtCol = col({ name: 'packed_at', propertyName: 'packedAt' });
+    const orderDateCol = col({ name: 'order_date', propertyName: 'orderDate' });
+    const timeCol = col({ name: 'time' });
+    const enabledIntCol = col({ name: 'enabled', dataType: { kind: 'integer', bytes: 4 } });
+    const deletedIntCol = col({
+      name: 'is_deleted',
+      propertyName: 'isDeleted',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+    const hasGiftIntCol = col({
+      name: 'has_gift',
+      propertyName: 'hasGift',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+    const customerNameCol = col({ name: 'customer_name', propertyName: 'customerName' });
+    const productNameCol = col({ name: 'product_name', propertyName: 'productName' });
+    const mrpCol = col({ name: 'mrp', dataType: { kind: 'integer', bytes: 4 } });
+    const skuIdCol = col({ name: 'sku_id', propertyName: 'skuId' });
+    const sizeCol = col({ name: 'size' });
+    const invoiceNoCol = col({ name: 'invoice_no', propertyName: 'invoiceNo' });
+    const createdByCol = col({ name: 'created_by', propertyName: 'createdBy' });
+    const maxProductsCol = col({
+      name: 'max_products',
+      propertyName: 'maxProducts',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+    const detailsVersionCol = col({
+      name: 'details_version',
+      propertyName: 'detailsVersion',
+      dataType: { kind: 'integer', bytes: 4 },
+    });
+    const tenantIdCol = col({ name: 'tenant_id', propertyName: 'tenantId' });
+    const productIdCol = col({ name: 'product_id', propertyName: 'productId' });
+
+    const table: TableMeta = {
+      name: 'order_items',
+      columns: [
+        createdAtCol,
+        updatedAtCol,
+        deletedAtCol,
+        packedAtCol,
+        orderDateCol,
+        timeCol,
+        enabledIntCol,
+        deletedIntCol,
+        hasGiftIntCol,
+        customerNameCol,
+        productNameCol,
+        mrpCol,
+        skuIdCol,
+        sizeCol,
+        invoiceNoCol,
+        createdByCol,
+        maxProductsCol,
+        detailsVersionCol,
+        tenantIdCol,
+        productIdCol,
+      ],
+      compositeForeignKeys: [
+        {
+          columns: ['tenant_id', 'product_id'],
+          targetTable: 'products',
+          targetColumns: ['tenant_id', 'id'],
+        },
+      ],
+    };
+
+    // ISO-8601 text temporal heuristics
+    const isoCreated = resolveBuiltinRule(table, createdAtCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: createdAtCol,
+      attempt: 0,
+    }) as string;
+    expect(isoCreated).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    const isoUpdated = resolveBuiltinRule(table, updatedAtCol).generate({
+      faker,
+      now,
+      row: { createdAt },
+      table,
+      column: updatedAtCol,
+      attempt: 0,
+    }) as string;
+    expect(isoUpdated >= createdAt).toBe(true);
+
+    expect(
+      resolveBuiltinRule(table, deletedAtCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: deletedAtCol,
+        attempt: 0,
+      }),
+    ).toBeNull();
+
+    const isoPacked = resolveBuiltinRule(table, packedAtCol).generate({
+      faker,
+      now,
+      row: { createdAt },
+      table,
+      column: packedAtCol,
+      attempt: 0,
+    }) as string;
+    expect(isoPacked).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(isoPacked >= createdAt).toBe(true);
+
+    const isoDate = resolveBuiltinRule(table, orderDateCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: orderDateCol,
+      attempt: 0,
+    }) as string;
+    expect(isoDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    const isoTime = resolveBuiltinRule(table, timeCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: timeCol,
+      attempt: 0,
+    }) as string;
+    expect(isoTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+
+    // Integer boolean flags (0/1)
+    expect([0, 1]).toContain(
+      resolveBuiltinRule(table, enabledIntCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: enabledIntCol,
+        attempt: 0,
+      }),
+    );
+    expect([0, 1]).toContain(
+      resolveBuiltinRule(table, hasGiftIntCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: hasGiftIntCol,
+        attempt: 0,
+      }),
+    );
+    expect(
+      resolveBuiltinRule(table, deletedIntCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: deletedIntCol,
+        attempt: 0,
+      }),
+    ).toBe(0);
+
+    // Composite FK recognition
+    expect(resolveBuiltinRule(table, tenantIdCol)).toMatchObject({
+      source: 'foreign_key',
+      confidence: 'high',
+      reason: 'composite FK -> products.tenant_id',
+    });
+    expect(resolveBuiltinRule(table, productIdCol)).toMatchObject({
+      source: 'foreign_key',
+      confidence: 'high',
+      reason: 'composite FK -> products.id',
+    });
+
+    // Commerce & ops heuristics
+    expect(resolveBuiltinRule(table, customerNameCol).reason).toBe('person full name');
+    expect(resolveBuiltinRule(table, productNameCol).reason).toBe('product name');
+    expect(resolveBuiltinRule(table, mrpCol).reason).toBe('monetary amount');
+    expect(
+      resolveBuiltinRule(table, skuIdCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: skuIdCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^SKU-[A-Z0-9]{8}$/);
+    expect(['XS', 'S', 'M', 'L', 'XL', 'XXL']).toContain(
+      resolveBuiltinRule(table, sizeCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: sizeCol,
+        attempt: 0,
+      }),
+    );
+    expect(
+      resolveBuiltinRule(table, invoiceNoCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: invoiceNoCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^TXN-[A-Z0-9]{12}$/);
+    expect(
+      resolveBuiltinRule(table, createdByCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: createdByCol,
+        attempt: 0,
+      }),
+    ).toContain('@');
+    expect(resolveBuiltinRule(table, maxProductsCol).confidence).toBe('high');
+    expect(resolveBuiltinRule(table, detailsVersionCol).confidence).toBe('high');
+  });
 });
 
 describe('inspectSchema', () => {
