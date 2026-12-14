@@ -183,6 +183,29 @@ export function resolveContentHeuristic(
     };
   }
 
+  if (
+    matchesExactOrSuffix(key, [
+      'file_key',
+      'object_key',
+      'storage_key',
+      's3_key',
+      'r2_key',
+      'asset_key',
+      'media_key',
+    ])
+  ) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'object storage key',
+      generate: ({ faker, attempt }) => {
+        const ext = faker.helpers.arrayElement(['pdf', 'png', 'jpg']);
+        const base = `uploads/${faker.string.uuid()}.${ext}`;
+        return applyUniqueSalt(base, attempt, '-', maxLength);
+      },
+    };
+  }
+
   if (matchesExactOrSuffix(key, ['filename', 'file_name', 'file'])) {
     return {
       confidence: 'high',

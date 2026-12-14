@@ -213,6 +213,7 @@ function mapColumnDataType(
       kind: 'decimal',
       precision: col.precision,
       scale: col.scale,
+      ...(dt === 'string' ? { asString: true } : {}),
     };
   }
 

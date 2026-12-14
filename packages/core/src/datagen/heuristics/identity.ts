@@ -122,6 +122,32 @@ export const PROJECT_TABLE_NAMES = new Set([
   'courses',
   'campaign',
   'campaigns',
+  'event',
+  'events',
+  'workshop',
+  'workshops',
+  'conference',
+  'conferences',
+  'meetup',
+  'meetups',
+  'webinar',
+  'webinars',
+  'competition',
+  'competitions',
+  'hackathon',
+  'hackathons',
+  'contest',
+  'contests',
+  'task',
+  'tasks',
+  'issue',
+  'issues',
+  'ticket',
+  'tickets',
+  'channel',
+  'channels',
+  'room',
+  'rooms',
 ]);
 
 const AVATAR_KEYS = [
@@ -496,10 +522,7 @@ export function resolveIdentityHeuristic(
     };
   }
 
-  if (
-    matchesExactOrSuffix(key, IMAGE_URL_SUFFIXES) ||
-    (IMAGE_NOUN_KEYS as readonly string[]).includes(key)
-  ) {
+  if (matchesExactOrSuffix(key, IMAGE_URL_SUFFIXES) || matchesExactOrSuffix(key, IMAGE_NOUN_KEYS)) {
     return {
       confidence: 'high',
       source: 'heuristic',

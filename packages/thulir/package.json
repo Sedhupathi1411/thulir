@@ -14,11 +14,13 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
-      "import": "./dist/index.mjs"
+      "import": "./dist/index.mjs",
+      "default": "./dist/index.mjs"
     },
     "./drizzle": {
       "types": "./dist/drizzle.d.mts",
-      "import": "./dist/drizzle.mjs"
+      "import": "./dist/drizzle.mjs",
+      "default": "./dist/drizzle.mjs"
     }
   },
   "files": [

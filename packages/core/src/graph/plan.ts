@@ -533,6 +533,48 @@ function collectTopLevelTableRefs(nodes: readonly PlanNode[]): Map<string, (RowR
   return refsByTable;
 }
 
+function findJoinTableFkPair(
+  table: TableMeta,
+  availableRefsByTable: ReadonlyMap<string, readonly (RowRef | RowsRef)[]>,
+):
+  | {
+      readonly leftCol: ColumnMeta;
+      readonly rightCol: ColumnMeta;
+      readonly leftTarget: string;
+      readonly rightTarget: string;
+    }
+  | undefined {
+  const candidatePairs: (readonly string[])[] = [];
+  if (table.compositePrimaryKey && table.compositePrimaryKey.length === 2) {
+    candidatePairs.push(table.compositePrimaryKey);
+  }
+  for (const uk of table.compositeUniqueKeys ?? []) {
+    if (uk.length === 2) {
+      candidatePairs.push(uk);
+    }
+  }
+
+  for (const pair of candidatePairs) {
+    const [aName, bName] = pair;
+    if (!aName || !bName) continue;
+    const leftCol = findColumnByPropOrSqlName(table, aName);
+    const rightCol = findColumnByPropOrSqlName(table, bName);
+    if (!leftCol?.foreignKey || !rightCol?.foreignKey) continue;
+    const leftTarget = leftCol.foreignKey.targetTable;
+    const rightTarget = rightCol.foreignKey.targetTable;
+    if (leftTarget === table.name || rightTarget === table.name) continue;
+    if (leftTarget === rightTarget) continue;
+    if (
+      (availableRefsByTable.get(leftTarget)?.length ?? 0) > 0 &&
+      (availableRefsByTable.get(rightTarget)?.length ?? 0) > 0
+    ) {
+      return { leftCol, rightCol, leftTarget, rightTarget };
+    }
+  }
+
+  return undefined;
+}
+
 export function synthesizeAutoParents(
   graph: PlanGraph,
   schema: SchemaMeta,
@@ -596,16 +638,48 @@ export function synthesizeAutoParents(
         }
 
         const fillId = `$fill_${tableName}`;
-        workingNodes.push({
-          id: fillId,
-          kind: 'addMany',
-          tableName,
-          factory: factories.get(tableName),
-          count: graph.fillRemaining.count,
-          groupPath: ['$fillRemaining'],
-          overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
-          autoSynthesized: true,
-        });
+        const joinPair = table ? findJoinTableFkPair(table, availableRefsByTable) : undefined;
+
+        if (table && joinPair) {
+          const { leftCol, rightCol, leftTarget, rightTarget } = joinPair;
+          const leftRefs = availableRefsByTable.get(leftTarget) ?? [];
+          const rightRefs = availableRefsByTable.get(rightTarget) ?? [];
+
+          // Remove the join pair columns from fillOverrides since `connect` binds them distinctly
+          delete fillOverrides[leftCol.propertyName];
+          delete fillOverrides[rightCol.propertyName];
+
+          const leftSource: RowSource = [...leftRefs];
+          const rightSource: RowSource = [...rightRefs];
+          const firstLeft = leftRefs[0];
+          const isSingleLeftRow =
+            leftRefs.length === 1 && firstLeft !== undefined && ROW_REF_SYMBOL in firstLeft;
+
+          workingNodes.push({
+            id: fillId,
+            kind: 'connect',
+            joinTableName: tableName,
+            factory: factories.get(tableName),
+            left: leftSource,
+            right: rightSource,
+            perLeft: isSingleLeftRow ? graph.fillRemaining.count : 1,
+            leftFkColumn: leftCol.name,
+            rightFkColumn: rightCol.name,
+            groupPath: ['$fillRemaining'],
+            overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
+          });
+        } else {
+          workingNodes.push({
+            id: fillId,
+            kind: 'addMany',
+            tableName,
+            factory: factories.get(tableName),
+            count: graph.fillRemaining.count,
+            groupPath: ['$fillRemaining'],
+            overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
+            autoSynthesized: true,
+          });
+        }
         const list = availableRefsByTable.get(tableName) ?? [];
         list.push({ [ROWS_REF_SYMBOL]: true, id: fillId, tableName });
         availableRefsByTable.set(tableName, list);

@@ -318,10 +318,20 @@ export async function loadSchemaDirectly(
   return { thulir, schemaPaths: filesToImport };
 }
 
+async function isThulirSeedEntryFile(filePath: string): Promise<boolean> {
+  try {
+    const content = await readFile(filePath, 'utf8');
+    return /\bcreateThulir\b|['"]@?thulir(?:\/|['"])/.test(content);
+  } catch {
+    return false;
+  }
+}
+
 export async function hasSeedEntry(cwd = process.cwd()): Promise<boolean> {
   const rootDir = path.resolve(cwd);
   for (const rel of ENTRY_CANDIDATES) {
-    if (await pathExists(path.join(rootDir, rel))) {
+    const full = path.join(rootDir, rel);
+    if ((await pathExists(full)) && (await isThulirSeedEntryFile(full))) {
       return true;
     }
   }
@@ -364,7 +374,7 @@ function collectScenariosFromModule(
 async function findSeedEntry(rootDir: string): Promise<string> {
   for (const rel of ENTRY_CANDIDATES) {
     const full = path.join(rootDir, rel);
-    if (await pathExists(full)) {
+    if ((await pathExists(full)) && (await isThulirSeedEntryFile(full))) {
       return full;
     }
   }

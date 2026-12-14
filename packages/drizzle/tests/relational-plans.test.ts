@@ -790,5 +790,52 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     for (const v of fillVariants) {
       expect(fillProductTenantById.get(v.productId)).toBe(v.tenantId);
     }
+
+    // 3. fillRemaining on M:N join tables with composite PK produces distinct pairs (no PK collision!)
+    const eventsTbl = sqliteTable('events', {
+      id: text('id').primaryKey(),
+      name: text('name').notNull(),
+    });
+    const attendeesTbl = sqliteTable('attendees', {
+      id: text('id').primaryKey(),
+      email: text('email').notNull().unique(),
+    });
+    const registrationsTbl = sqliteTable(
+      'event_registrations',
+      {
+        eventId: text('event_id')
+          .notNull()
+          .references(() => eventsTbl.id),
+        attendeeId: text('attendee_id')
+          .notNull()
+          .references(() => attendeesTbl.id),
+      },
+      (t) => [primaryKey({ columns: [t.eventId, t.attendeeId] })],
+    );
+
+    const joinDdl = `
+      CREATE TABLE events (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE attendees (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+      CREATE TABLE event_registrations (
+        event_id TEXT NOT NULL REFERENCES events(id),
+        attendee_id TEXT NOT NULL REFERENCES attendees(id),
+        PRIMARY KEY (event_id, attendee_id)
+      );
+    `;
+    const joinSchema = { eventsTbl, attendeesTbl, registrationsTbl };
+    const { db: joinDb } = createSqliteHarness(joinDdl, joinSchema);
+    const joinThulir = createThulir({ schema: joinSchema, seed: 'join-fill-v1' });
+    const joinScenario = joinThulir.defineScenario('fill-join', (p) => {
+      p.fillRemaining({ count: 3 });
+    });
+    await joinThulir.runScenario(joinDb, joinScenario, { mode: 'reset' });
+
+    const seededEvents = await joinDb.select().from(eventsTbl);
+    const seededAttendees = await joinDb.select().from(attendeesTbl);
+    const seededRegs = await joinDb.select().from(registrationsTbl);
+    expect(seededEvents).toHaveLength(3);
+    expect(seededAttendees).toHaveLength(3);
+    expect(seededRegs).toHaveLength(3);
+    expect(new Set(seededRegs.map((r) => `${r.eventId}:${r.attendeeId}`)).size).toBe(3);
   });
 });

@@ -19,7 +19,8 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
     }
     case 'decimal': {
       const scale = dataType.scale ?? 2;
-      return faker.number.float({ min: 1, max: 10_000, fractionDigits: scale });
+      const val = faker.number.float({ min: 1, max: 10_000, fractionDigits: scale });
+      return dataType.asString ? val.toFixed(scale) : val;
     }
     case 'string': {
       const raw = attempt > 0 ? `${faker.word.sample()}_${attempt}` : faker.lorem.words(2);

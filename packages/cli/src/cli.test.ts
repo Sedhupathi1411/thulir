@@ -188,8 +188,13 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
         path.join(tmpDir, 'drizzle.config.ts'),
         `export default { schema: './src/db/schema/index.ts', dialect: 'sqlite' };\n`,
       );
+      // Pre-existing non-Thulir legacy seed.ts with top-level side effects MUST NOT be executed
+      await writeFile(
+        path.join(tmpDir, 'seed.ts'),
+        `throw new Error('Legacy non-Thulir seed.ts must never be executed by thulir inspect');\n`,
+      );
 
-      // 1. Auto-detect drizzle.config.ts without any src/seed.ts
+      // 1. Auto-detect drizzle.config.ts without executing legacy seed.ts
       const autoCode = await runCli(['inspect', '--json', '--cwd', tmpDir]);
       expect(autoCode).toBe(0);
       const autoReport = JSON.parse(logs[0] ?? '{}') as {

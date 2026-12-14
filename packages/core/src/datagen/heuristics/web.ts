@@ -253,13 +253,14 @@ export function resolveWebHeuristic(
     };
   }
 
-  if (matchesExactOrSuffix(key, TRANSACTION_ID_SUFFIXES)) {
+  if (matchesExactOrSuffix(key, TRANSACTION_ID_SUFFIXES) || key.endsWith('_ref')) {
     return {
       confidence: 'high',
       source: 'heuristic',
       reason: 'transaction reference ID',
       generate: ({ faker, attempt }) => {
-        const base = `TXN-${faker.string.alphanumeric({ length: 12, casing: 'upper' })}`;
+        const prefix = key.endsWith('_ref') ? 'REF' : 'TXN';
+        const base = `${prefix}-${faker.string.alphanumeric({ length: 12, casing: 'upper' })}`;
         return applyUniqueSalt(base, attempt, '-', maxLength);
       },
     };

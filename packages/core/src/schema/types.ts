@@ -1,6 +1,6 @@
 export type ColumnDataType =
   | { kind: 'integer'; bytes?: number; unsigned?: boolean }
-  | { kind: 'decimal'; precision?: number; scale?: number }
+  | { kind: 'decimal'; precision?: number; scale?: number; asString?: boolean }
   | { kind: 'string'; maxLength?: number }
   | { kind: 'boolean' }
   | { kind: 'uuid' }

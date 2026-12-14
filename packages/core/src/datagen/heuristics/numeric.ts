@@ -31,6 +31,7 @@ const COUNT_SUFFIXES = [
   'quantity',
   'qty',
   'count',
+  'copies',
   'seats',
   'stock',
   'inventory',
@@ -74,26 +75,39 @@ function clampIntRange(
   return { min: clampedMin, max: clampedMax };
 }
 
+function formatDecimalValue(
+  dataType: Extract<ColumnDataType, { kind: 'decimal' }>,
+  val: number,
+  defaultScale = 2,
+): number | string {
+  const scale = dataType.scale ?? defaultScale;
+  return dataType.asString ? val.toFixed(scale) : val;
+}
+
 export function resolveNumericHeuristic(
   { key }: HeuristicInput,
   dataType: NumericDataType,
 ): InferredColumnRule | undefined {
   if (dataType.kind === 'decimal') {
     if (matchesExactOrSuffix(key, ['latitude', 'lat'])) {
+      const scale = dataType.scale ?? 6;
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'geographic latitude',
-        generate: ({ faker }) => faker.location.latitude({ precision: dataType.scale ?? 6 }),
+        generate: ({ faker }) =>
+          formatDecimalValue(dataType, faker.location.latitude({ precision: scale }), scale),
       };
     }
 
     if (matchesExactOrSuffix(key, ['longitude', 'lng', 'lon'])) {
+      const scale = dataType.scale ?? 6;
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'geographic longitude',
-        generate: ({ faker }) => faker.location.longitude({ precision: dataType.scale ?? 6 }),
+        generate: ({ faker }) =>
+          formatDecimalValue(dataType, faker.location.longitude({ precision: scale }), scale),
       };
     }
   }
@@ -220,12 +234,17 @@ export function resolveNumericHeuristic(
 
   if (matchesExactOrSuffix(key, ['rating', 'stars'])) {
     if (dataType.kind === 'decimal') {
+      const scale = Math.min(dataType.scale ?? 1, 2);
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'rating (1.0-5.0)',
         generate: ({ faker }) =>
-          faker.number.float({ min: 1, max: 5, fractionDigits: Math.min(dataType.scale ?? 1, 2) }),
+          formatDecimalValue(
+            dataType,
+            faker.number.float({ min: 1, max: 5, fractionDigits: scale }),
+            scale,
+          ),
       };
     }
     return {
@@ -238,12 +257,17 @@ export function resolveNumericHeuristic(
 
   if (matchesExactOrSuffix(key, ['percent', 'percentage', 'pct', 'tax_rate', 'discount_rate'])) {
     if (dataType.kind === 'decimal') {
+      const scale = dataType.scale ?? 2;
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'percentage (0-100)',
         generate: ({ faker }) =>
-          faker.number.float({ min: 0, max: 100, fractionDigits: dataType.scale ?? 2 }),
+          formatDecimalValue(
+            dataType,
+            faker.number.float({ min: 0, max: 100, fractionDigits: scale }),
+            scale,
+          ),
       };
     }
     return {
@@ -256,12 +280,17 @@ export function resolveNumericHeuristic(
 
   if (matchesExactOrSuffix(key, MONETARY_SUFFIXES)) {
     if (dataType.kind === 'decimal') {
+      const scale = dataType.scale ?? 2;
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'monetary amount',
         generate: ({ faker }) =>
-          faker.number.float({ min: 10, max: 10_000, fractionDigits: dataType.scale ?? 2 }),
+          formatDecimalValue(
+            dataType,
+            faker.number.float({ min: 10, max: 10_000, fractionDigits: scale }),
+            scale,
+          ),
       };
     }
     const range = clampIntRange(dataType, 10, 10_000);

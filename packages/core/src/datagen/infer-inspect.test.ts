@@ -786,6 +786,144 @@ describe('resolveBuiltinRule coherent row heuristics', () => {
     expect(resolveBuiltinRule(table, maxProductsCol).confidence).toBe('high');
     expect(resolveBuiltinRule(table, detailsVersionCol).confidence).toBe('high');
   });
+
+  it('formats decimal columns as strings when asString is set and infers object keys, refs, copies, and arrays', () => {
+    const grandTotalCol = col({
+      name: 'grand_total',
+      propertyName: 'grandTotal',
+      dataType: { kind: 'decimal', precision: 12, scale: 2, asString: true },
+    });
+    const rawDecimalCol = col({
+      name: 'factor',
+      dataType: { kind: 'decimal', precision: 8, scale: 3, asString: true },
+    });
+    const fileKeyCol = col({ name: 'file_key', propertyName: 'fileKey' });
+    const gatewayRefCol = col({ name: 'payment_gateway_ref', propertyName: 'paymentGatewayRef' });
+    const copiesCol = col({ name: 'copies', dataType: { kind: 'integer', bytes: 4 } });
+    const fcmTokensCol = col({
+      name: 'fcm_tokens',
+      propertyName: 'fcmTokens',
+      dataType: { kind: 'array', element: { kind: 'string' } },
+    });
+    const tagsCol = col({
+      name: 'tags',
+      dataType: { kind: 'array', element: { kind: 'string' } },
+    });
+    const table = makeTable('documents', [
+      grandTotalCol,
+      rawDecimalCol,
+      fileKeyCol,
+      gatewayRefCol,
+      copiesCol,
+      fcmTokensCol,
+      tagsCol,
+    ]);
+
+    const grandTotal = resolveBuiltinRule(table, grandTotalCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: grandTotalCol,
+      attempt: 0,
+    });
+    expect(typeof grandTotal).toBe('string');
+    expect(grandTotal).toMatch(/^\d+\.\d{2}$/);
+
+    const rawDec = resolveBuiltinRule(table, rawDecimalCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: rawDecimalCol,
+      attempt: 0,
+    });
+    expect(typeof rawDec).toBe('string');
+    expect(rawDec).toMatch(/^\d+\.\d{3}$/);
+
+    expect(
+      resolveBuiltinRule(table, fileKeyCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: fileKeyCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^uploads\/[0-9a-f-]+\.(pdf|png|jpg)$/);
+
+    expect(
+      resolveBuiltinRule(table, gatewayRefCol).generate({
+        faker,
+        now,
+        row: {},
+        table,
+        column: gatewayRefCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^REF-[A-Z0-9]{12}$/);
+
+    const copies = resolveBuiltinRule(table, copiesCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: copiesCol,
+      attempt: 0,
+    }) as number;
+    expect(copies).toBeGreaterThanOrEqual(1);
+    expect(copies).toBeLessThanOrEqual(50);
+
+    const fcmTokens = resolveBuiltinRule(table, fcmTokensCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: fcmTokensCol,
+      attempt: 0,
+    }) as string[];
+    expect(Array.isArray(fcmTokens)).toBe(true);
+    expect(fcmTokens[0]).toMatch(/^[A-Za-z0-9]{32}$/);
+
+    const tags = resolveBuiltinRule(table, tagsCol).generate({
+      faker,
+      now,
+      row: {},
+      table,
+      column: tagsCol,
+      attempt: 0,
+    }) as string[];
+    expect(tags).toHaveLength(2);
+
+    const eventNameCol = col({ name: 'name' });
+    const venueCol = col({ name: 'venue' });
+    const eventsTable = makeTable('events', [eventNameCol, venueCol]);
+    expect(resolveBuiltinRule(eventsTable, eventNameCol)).toMatchObject({
+      confidence: 'high',
+      reason: 'table-aware project name (events)',
+    });
+    expect(resolveBuiltinRule(eventsTable, venueCol)).toMatchObject({
+      confidence: 'high',
+      reason: 'venue / location name',
+    });
+
+    const screenshotCol = col({ name: 'payment_screenshot', propertyName: 'paymentScreenshot' });
+    const usersTable = makeTable('users', [screenshotCol]);
+    expect(resolveBuiltinRule(usersTable, screenshotCol)).toMatchObject({
+      confidence: 'high',
+      reason: 'image URL',
+    });
+    expect(
+      resolveBuiltinRule(usersTable, screenshotCol).generate({
+        faker,
+        now,
+        row: {},
+        table: usersTable,
+        column: screenshotCol,
+        attempt: 0,
+      }),
+    ).toMatch(/^https?:\/\//);
+  });
 });
 
 describe('inspectSchema', () => {

@@ -1,5 +1,12 @@
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
-import { clampString, matchesExactOrSuffix } from './utils.ts';
+import { applyUniqueSalt, clampString, matchesExactOrSuffix } from './utils.ts';
+
+const VENUE_TEMPLATES = [
+  (city: string) => `${city} Convention Center`,
+  (city: string) => `${city} Tech Auditorium`,
+  (city: string) => `${city} Innovation Hall`,
+  (city: string) => `${city} Civic Center`,
+] as const;
 
 export function resolveLocationHeuristic(
   { key }: HeuristicInput,
@@ -88,6 +95,18 @@ export function resolveLocationHeuristic(
       source: 'heuristic',
       reason: 'street address',
       generate: ({ faker }) => clampString(faker.location.streetAddress(), maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['venue', 'location'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'venue / location name',
+      generate: ({ faker, attempt }) => {
+        const template = faker.helpers.arrayElement(VENUE_TEMPLATES);
+        return applyUniqueSalt(template(faker.location.city()), attempt, ' ', maxLength);
+      },
     };
   }
 

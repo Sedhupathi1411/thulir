@@ -1,4 +1,4 @@
-import type { ColumnMeta, ForeignKeyMeta, TableMeta } from '../schema/types.ts';
+import type { ColumnDataType, ColumnMeta, ForeignKeyMeta, TableMeta } from '../schema/types.ts';
 import { resolveBooleanHeuristic } from './heuristics/boolean.ts';
 import { resolveContentHeuristic } from './heuristics/content.ts';
 import { generateSqlFallback } from './heuristics/fallback.ts';
@@ -7,7 +7,12 @@ import { resolveLocationHeuristic } from './heuristics/location.ts';
 import { resolveNumericHeuristic } from './heuristics/numeric.ts';
 import { resolveStringTemporalHeuristic, resolveTemporalHeuristic } from './heuristics/temporal.ts';
 import type { HeuristicInput, InferContext, InferredColumnRule } from './heuristics/types.ts';
-import { clampString, normalizedColumnKey, normalizeIdentifierTokens } from './heuristics/utils.ts';
+import {
+  clampString,
+  matchesExactOrSuffix,
+  normalizedColumnKey,
+  normalizeIdentifierTokens,
+} from './heuristics/utils.ts';
 import { resolveWebHeuristic } from './heuristics/web.ts';
 
 export type {
@@ -32,6 +37,84 @@ function findCompositeForeignKeyTarget(
       }
     }
   }
+  return undefined;
+}
+
+function resolveArrayRule(
+  { key }: HeuristicInput,
+  element: ColumnDataType,
+): InferredColumnRule | undefined {
+  if (element.kind === 'enum') {
+    return {
+      confidence: 'high',
+      source: 'enum',
+      reason: `enum[] (${element.variants.join(' | ')})`,
+      generate: ({ faker }) => [faker.helpers.arrayElement(element.variants)],
+    };
+  }
+
+  if (element.kind === 'uuid') {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'UUID array',
+      generate: ({ faker }) => [faker.string.uuid()],
+    };
+  }
+
+  if (element.kind === 'string') {
+    if (matchesExactOrSuffix(key, ['tokens', 'keys', 'secrets'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'opaque token array',
+        generate: ({ faker }) => [faker.string.alphanumeric(32)],
+      };
+    }
+    if (matchesExactOrSuffix(key, ['urls', 'links', 'images', 'photos'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'URL array',
+        generate: ({ faker }) => [faker.internet.url()],
+      };
+    }
+    if (matchesExactOrSuffix(key, ['emails'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'email array',
+        generate: ({ faker }) => [faker.internet.email().toLowerCase()],
+      };
+    }
+    if (matchesExactOrSuffix(key, ['ids'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'identifier array',
+        generate: ({ faker }) => [faker.string.uuid()],
+      };
+    }
+    if (
+      matchesExactOrSuffix(key, [
+        'tags',
+        'labels',
+        'keywords',
+        'categories',
+        'scopes',
+        'permissions',
+        'roles',
+      ])
+    ) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'tag / label array',
+        generate: ({ faker }) => [faker.word.noun().toLowerCase(), faker.word.noun().toLowerCase()],
+      };
+    }
+  }
+
   return undefined;
 }
 
@@ -145,6 +228,11 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
   if (column.dataType.kind === 'boolean') {
     const booleanRule = resolveBooleanHeuristic(input, 'boolean');
     if (booleanRule) return booleanRule;
+  }
+
+  if (column.dataType.kind === 'array') {
+    const arrayRule = resolveArrayRule(input, column.dataType.element);
+    if (arrayRule) return arrayRule;
   }
 
   return {

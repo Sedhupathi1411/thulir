@@ -198,6 +198,28 @@ describe('extractDrizzleSchema', () => {
     });
   });
 
+  it('marks Postgres numeric/decimal string-mode columns with asString: true', () => {
+    const invoices = pgTable('invoices', {
+      id: uuid('id').primaryKey(),
+      total: numeric('total', { precision: 12, scale: 2 }).notNull(),
+      score: numeric('score', { precision: 5, scale: 2, mode: 'number' }).notNull(),
+    });
+
+    const extracted = extractDrizzleSchema({ invoices });
+    const meta = extracted.schema.tables.get('invoices');
+    expect(meta?.columns.find((c) => c.name === 'total')?.dataType).toEqual({
+      kind: 'decimal',
+      precision: 12,
+      scale: 2,
+      asString: true,
+    });
+    expect(meta?.columns.find((c) => c.name === 'score')?.dataType).toEqual({
+      kind: 'decimal',
+      precision: 5,
+      scale: 2,
+    });
+  });
+
   it('rejects mixed dialects or empty schema input', () => {
     const pg = pgTable('a', { id: pgInt('id').primaryKey() });
     const sq = sqliteTable('b', { id: sqliteInt('id').primaryKey() });
