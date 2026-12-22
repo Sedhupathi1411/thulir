@@ -1,6 +1,6 @@
 import type { ColumnDataType } from '../../schema/types.ts';
 import type { InferContext } from './types.ts';
-import { clampString } from './utils.ts';
+import { clampString, fitNumericRange } from './utils.ts';
 
 export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext): unknown {
   const { faker, now, attempt } = ctx;
@@ -14,12 +14,15 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
       return faker.datatype.boolean();
     case 'integer': {
       const maxByBytes = dataType.bytes === 1 ? 100 : dataType.bytes === 2 ? 10_000 : 100_000;
-      const min = dataType.unsigned ? 0 : 1;
-      return faker.number.int({ min, max: maxByBytes });
+      const baseMin = dataType.unsigned ? 0 : 1;
+      return faker.number.int(
+        fitNumericRange({ min: baseMin, max: maxByBytes }, dataType.min, dataType.max),
+      );
     }
     case 'decimal': {
       const scale = dataType.scale ?? 2;
-      const val = faker.number.float({ min: 1, max: 10_000, fractionDigits: scale });
+      const range = fitNumericRange({ min: 1, max: 10_000 }, dataType.min, dataType.max);
+      const val = faker.number.float({ ...range, fractionDigits: scale });
       return dataType.asString ? val.toFixed(scale) : val;
     }
     case 'string': {
@@ -33,7 +36,7 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
     case 'time':
       return faker.date.past({ years: 1, refDate: now }).toISOString().slice(11, 19);
     case 'json':
-      return { value: faker.word.sample() };
+      return dataType.shape === 'array' ? [] : { value: faker.word.sample() };
     case 'binary':
       return new Uint8Array([faker.number.int({ min: 0, max: 255 })]);
     case 'array':

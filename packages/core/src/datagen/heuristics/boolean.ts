@@ -51,6 +51,12 @@ const POSITIVE_FLAG_SUFFIXES = [
   'seen',
   'accepted',
   'visible',
+  'darkmode',
+  'dark_mode',
+  'pin',
+  'billable',
+  'complete',
+  'reusable',
 ] as const;
 
 export function resolveBooleanHeuristic(

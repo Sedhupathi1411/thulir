@@ -117,9 +117,11 @@ const OIDC_ISSUERS = [
   'https://appleid.apple.com',
 ] as const;
 
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+
 function isAuthTable(table: TableMeta): boolean {
   const { joined, last } = normalizedTableInfo(table);
-  return AUTH_TABLE_NAMES.has(joined) || AUTH_TABLE_NAMES.has(last);
+  return AUTH_TABLE_NAMES.has(joined) || AUTH_TABLE_NAMES.has(last) || joined.includes('oauth');
 }
 
 function isVerificationTable(table: TableMeta): boolean {
@@ -214,7 +216,7 @@ export function resolveWebHeuristic(
   }
 
   if (
-    key === 'provider_id' ||
+    (key === 'provider_id' && !findSiblingColumn(table, column, ['provider'])) ||
     key === 'auth_provider' ||
     key === 'oauth_provider' ||
     (isAuthTable(table) && key === 'provider')
@@ -289,6 +291,51 @@ export function resolveWebHeuristic(
       reason: 'actor identifier (email)',
       generate: ({ faker, attempt }) =>
         applyUniqueSalt(faker.internet.email().toLowerCase(), attempt, '.', maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['code_challenge_method'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'OAuth PKCE challenge method',
+      generate: () => clampString('S256', maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['code_challenge'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'OAuth PKCE code challenge',
+      generate: ({ faker, attempt }) =>
+        applyUniqueSalt(faker.string.alphanumeric(43), attempt, '_', maxLength),
+    };
+  }
+
+  if (key === 'method' || matchesExactOrSuffix(key, ['http_method', 'request_method'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'HTTP method',
+      generate: ({ faker }) => clampString(faker.helpers.arrayElement(HTTP_METHODS), maxLength),
+    };
+  }
+
+  if (key.endsWith('_hash') || key === 'hash' || matchesExactOrSuffix(key, ['fingerprint'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'SHA-256 hex digest',
+      generate: ({ faker, attempt }) => {
+        const digestLen = maxLength !== undefined && maxLength > 0 ? Math.min(64, maxLength) : 64;
+        const base = faker.string.hexadecimal({
+          length: digestLen,
+          prefix: '',
+          casing: 'lower',
+        });
+        return applyUniqueSalt(base, attempt, '', maxLength);
+      },
     };
   }
 

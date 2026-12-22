@@ -46,6 +46,7 @@ interface RawDrizzleColumn {
   readonly withTimezone?: boolean;
   readonly unsigned?: boolean;
   readonly baseColumn?: RawDrizzleColumn;
+  readonly getSQLType?: () => string;
 }
 
 interface RawForeignKeyRef {
@@ -104,6 +105,31 @@ function inferIntegerBytes(columnType: string): number | undefined {
 const CHECK_IN_ENUM_PATTERN =
   /^[\s(]*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s+IN\s*\(\s*('(?:[^']|'')*'(?:\s*,\s*'(?:[^']|'')*')*)\s*\)[\s)]*$/i;
 
+const CHECK_EQ_STRING_PATTERN =
+  /^[\s(]*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s*=\s*'((?:[^']|'')*)'[\s)]*$/i;
+
+const CHECK_BETWEEN_PATTERN =
+  /^[\s(]*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s+BETWEEN\s+(-?\d+(?:\.\d+)?)\s+AND\s+(-?\d+(?:\.\d+)?)[\s)]*$/i;
+
+const CHECK_NUMERIC_CMP_PATTERN =
+  /^[\s(]*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s*(=|>=|>|<=|<)\s*(-?\d+(?:\.\d+)?)[\s)]*$/i;
+
+const CHECK_JSON_TYPEOF_PATTERN =
+  /^[\s(]*jsonb?_typeof\s*\(\s*(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z0-9_]+)["`]?\s*\)\s*=\s*'(array|object)'[\s)]*$/i;
+
+interface ExtractedNumericBounds {
+  min?: number;
+  max?: number;
+  exclusiveMin?: boolean;
+  exclusiveMax?: boolean;
+}
+
+interface ExtractedCheckHints {
+  readonly enums: ReadonlyMap<string, readonly string[]>;
+  readonly numericBounds: ReadonlyMap<string, ExtractedNumericBounds>;
+  readonly jsonShapes: ReadonlyMap<string, 'array' | 'object'>;
+}
+
 function serializeDrizzleSqlChunks(chunks: readonly unknown[] | undefined): string {
   if (!chunks) return '';
   let out = '';
@@ -130,38 +156,187 @@ function serializeDrizzleSqlChunks(chunks: readonly unknown[] | undefined): stri
   return out;
 }
 
-function extractCheckEnums(
-  checks: readonly RawCheckConstraint[] | undefined,
-): ReadonlyMap<string, readonly string[]> {
-  const result = new Map<string, readonly string[]>();
-  if (!checks) return result;
+function mergeNumericBound(
+  map: Map<string, ExtractedNumericBounds>,
+  colName: string,
+  patch: ExtractedNumericBounds,
+): void {
+  const existing = map.get(colName) ?? {};
+  if (patch.min !== undefined) {
+    if (existing.min === undefined || patch.min > existing.min) {
+      existing.min = patch.min;
+      existing.exclusiveMin = patch.exclusiveMin;
+    }
+  }
+  if (patch.max !== undefined) {
+    if (existing.max === undefined || patch.max < existing.max) {
+      existing.max = patch.max;
+      existing.exclusiveMax = patch.exclusiveMax;
+    }
+  }
+  map.set(colName, existing);
+}
+
+function extractCheckHints(checks: readonly RawCheckConstraint[] | undefined): ExtractedCheckHints {
+  const enums = new Map<string, readonly string[]>();
+  const numericBounds = new Map<string, ExtractedNumericBounds>();
+  const jsonShapes = new Map<string, 'array' | 'object'>();
+  if (!checks) return { enums, numericBounds, jsonShapes };
 
   for (const check of checks) {
     const sqlText = serializeDrizzleSqlChunks(check.value?.queryChunks).trim();
-    const match = CHECK_IN_ENUM_PATTERN.exec(sqlText);
-    if (!match) continue;
-    const colName = match[1];
-    const literalList = match[2];
-    if (!colName || !literalList) continue;
 
-    const variants: string[] = [];
-    for (const item of literalList.matchAll(/'((?:[^']|'')*)'/g)) {
-      const rawVal = item[1];
-      if (rawVal !== undefined) {
-        variants.push(rawVal.replace(/''/g, "'"));
+    const inMatch = CHECK_IN_ENUM_PATTERN.exec(sqlText);
+    if (inMatch?.[1] && inMatch[2]) {
+      const colName = inMatch[1];
+      const variants: string[] = [];
+      for (const item of inMatch[2].matchAll(/'((?:[^']|'')*)'/g)) {
+        const rawVal = item[1];
+        if (rawVal !== undefined) {
+          variants.push(rawVal.replace(/''/g, "'"));
+        }
       }
+      if (variants.length > 0 && !enums.has(colName)) {
+        enums.set(colName, variants);
+      }
+      continue;
     }
-    if (variants.length > 0 && !result.has(colName)) {
-      result.set(colName, variants);
+
+    const eqStrMatch = CHECK_EQ_STRING_PATTERN.exec(sqlText);
+    if (eqStrMatch?.[1] && eqStrMatch[2] !== undefined) {
+      if (!enums.has(eqStrMatch[1])) {
+        enums.set(eqStrMatch[1], [eqStrMatch[2].replace(/''/g, "'")]);
+      }
+      continue;
+    }
+
+    const betweenMatch = CHECK_BETWEEN_PATTERN.exec(sqlText);
+    if (betweenMatch?.[1] && betweenMatch[2] && betweenMatch[3]) {
+      const min = Number(betweenMatch[2]);
+      const max = Number(betweenMatch[3]);
+      if (Number.isFinite(min) && Number.isFinite(max)) {
+        mergeNumericBound(numericBounds, betweenMatch[1], { min, max });
+      }
+      continue;
+    }
+
+    const cmpMatch = CHECK_NUMERIC_CMP_PATTERN.exec(sqlText);
+    if (cmpMatch?.[1] && cmpMatch[2] && cmpMatch[3]) {
+      const colName = cmpMatch[1];
+      const op = cmpMatch[2];
+      const val = Number(cmpMatch[3]);
+      if (Number.isFinite(val)) {
+        if (op === '=') {
+          mergeNumericBound(numericBounds, colName, { min: val, max: val });
+        } else if (op === '>=') {
+          mergeNumericBound(numericBounds, colName, { min: val });
+        } else if (op === '>') {
+          mergeNumericBound(numericBounds, colName, { min: val, exclusiveMin: true });
+        } else if (op === '<=') {
+          mergeNumericBound(numericBounds, colName, { max: val });
+        } else if (op === '<') {
+          mergeNumericBound(numericBounds, colName, { max: val, exclusiveMax: true });
+        }
+      }
+      continue;
+    }
+
+    const jsonMatch = CHECK_JSON_TYPEOF_PATTERN.exec(sqlText);
+    if (jsonMatch?.[1] && (jsonMatch[2] === 'array' || jsonMatch[2] === 'object')) {
+      jsonShapes.set(jsonMatch[1], jsonMatch[2]);
     }
   }
 
-  return result;
+  return { enums, numericBounds, jsonShapes };
+}
+
+function resolveNumericBoundsForKind(
+  bounds: ExtractedNumericBounds | undefined,
+  kind: 'integer' | 'decimal',
+): { readonly min?: number; readonly max?: number } {
+  if (!bounds) return {};
+  const min =
+    bounds.min !== undefined
+      ? bounds.exclusiveMin
+        ? kind === 'integer'
+          ? Math.floor(bounds.min) + 1
+          : bounds.min + 0.01
+        : bounds.min
+      : undefined;
+  const max =
+    bounds.max !== undefined
+      ? bounds.exclusiveMax
+        ? kind === 'integer'
+          ? Math.ceil(bounds.max) - 1
+          : bounds.max - 0.01
+        : bounds.max
+      : undefined;
+  return {
+    ...(min !== undefined ? { min } : {}),
+    ...(max !== undefined ? { max } : {}),
+  };
+}
+
+function mapCustomSqlType(
+  col: RawDrizzleColumn,
+  bounds?: ExtractedNumericBounds,
+  jsonShape?: 'array' | 'object',
+): ColumnDataType | undefined {
+  if (typeof col.getSQLType !== 'function') return undefined;
+  let sqlType = '';
+  try {
+    sqlType = col.getSQLType().trim();
+  } catch {
+    return undefined;
+  }
+  if (!sqlType) return undefined;
+
+  if (/^(bytea|blob|varbinary|binary)\b/i.test(sqlType)) {
+    return { kind: 'binary' };
+  }
+  if (/^uuid\b/i.test(sqlType)) {
+    return { kind: 'uuid' };
+  }
+  if (/^jsonb?\b/i.test(sqlType)) {
+    const shape = jsonShape ?? (Array.isArray(col.default) ? 'array' : undefined);
+    return { kind: 'json', ...(shape ? { shape } : {}) };
+  }
+  if (/^bool(ean)?\b/i.test(sqlType)) {
+    return { kind: 'boolean' };
+  }
+  if (/^(text|citext|varchar|character\s+varying|char)\b/i.test(sqlType)) {
+    return { kind: 'string', maxLength: col.length };
+  }
+  if (/^(tinyint|smallint|mediumint|int2|int4|int8|integer|int|bigint)\b/i.test(sqlType)) {
+    return {
+      kind: 'integer',
+      bytes: inferIntegerBytes(sqlType),
+      unsigned: col.unsigned,
+      ...resolveNumericBoundsForKind(bounds, 'integer'),
+    };
+  }
+  if (/^(numeric|decimal|real|double|float)/i.test(sqlType)) {
+    return {
+      kind: 'decimal',
+      precision: col.precision,
+      scale: col.scale,
+      ...resolveNumericBoundsForKind(bounds, 'decimal'),
+    };
+  }
+  if (/^timestamp/i.test(sqlType)) {
+    return { kind: 'datetime', timezone: col.withTimezone };
+  }
+  if (/^date\b/i.test(sqlType)) {
+    return { kind: 'date' };
+  }
+  return undefined;
 }
 
 function mapColumnDataType(
   col: RawDrizzleColumn,
   checkEnumVariants?: readonly string[],
+  numericBounds?: ExtractedNumericBounds,
+  jsonShape?: 'array' | 'object',
 ): ColumnDataType {
   if (col.enumValues && col.enumValues.length > 0) {
     return { kind: 'enum', variants: [...col.enumValues] };
@@ -173,6 +348,11 @@ function mapColumnDataType(
 
   const ct = col.columnType;
   const dt = col.dataType;
+
+  if (dt === 'custom' || /Custom/i.test(ct)) {
+    const mapped = mapCustomSqlType(col, numericBounds, jsonShape);
+    if (mapped) return mapped;
+  }
 
   if (dt === 'array' || /Array/i.test(ct)) {
     const element: ColumnDataType = col.baseColumn
@@ -190,7 +370,8 @@ function mapColumnDataType(
   }
 
   if (dt === 'json' || /Json/i.test(ct)) {
-    return { kind: 'json' };
+    const shape = jsonShape ?? (Array.isArray(col.default) ? 'array' : undefined);
+    return { kind: 'json', ...(shape ? { shape } : {}) };
   }
 
   if (dt === 'buffer' || /Blob|Bytea|Binary|VarBinary/i.test(ct)) {
@@ -215,6 +396,7 @@ function mapColumnDataType(
       precision: col.precision,
       scale: col.scale,
       ...(dt === 'string' ? { asString: true } : {}),
+      ...resolveNumericBoundsForKind(numericBounds, 'decimal'),
     };
   }
 
@@ -223,6 +405,7 @@ function mapColumnDataType(
       kind: 'integer',
       bytes: inferIntegerBytes(ct),
       unsigned: col.unsigned,
+      ...resolveNumericBoundsForKind(numericBounds, 'integer'),
     };
   }
 
@@ -334,7 +517,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       }
     }
 
-    const checkEnumsBySqlCol = extractCheckEnums(config.checks);
+    const checkHints = extractCheckHints(config.checks);
 
     const columns: ColumnMeta[] = config.columns.map((rawCol) => {
       const col = rawCol as unknown as RawDrizzleColumn;
@@ -352,7 +535,12 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       return {
         name: col.name,
         propertyName,
-        dataType: mapColumnDataType(col, checkEnumsBySqlCol.get(col.name)),
+        dataType: mapColumnDataType(
+          col,
+          checkHints.enums.get(col.name),
+          checkHints.numericBounds.get(col.name),
+          checkHints.jsonShapes.get(col.name),
+        ),
         nullable: !col.notNull && !primaryKey,
         primaryKey,
         unique,

@@ -1050,4 +1050,136 @@ describe('inspectSchema', () => {
     expect(['pending', 'accepted', 'expired', 'revoked']).toContain(invStatusVal);
     expect(tsVal).toBeInstanceOf(Date);
   });
+
+  it('infers OAuth/API/hash/AI/binary/JSON-array/CHECK-constant heuristics cleanly', () => {
+    const tokenHashCol = col({ name: 'token_hash', propertyName: 'tokenHash' });
+    const challengeCol = col({ name: 'code_challenge', propertyName: 'codeChallenge' });
+    const challengeMethodCol = col({
+      name: 'code_challenge_method',
+      propertyName: 'codeChallengeMethod',
+    });
+    const providerCol = col({ name: 'provider' });
+    const redirectUrisCol = col({
+      name: 'redirect_uris',
+      propertyName: 'redirectUris',
+      dataType: { kind: 'array', element: { kind: 'string' } },
+    });
+    const grantTypesCol = col({
+      name: 'grant_types',
+      propertyName: 'grantTypes',
+      dataType: { kind: 'array', element: { kind: 'string' } },
+    });
+    const oauthTable = makeTable('oauth_clients', [
+      tokenHashCol,
+      challengeCol,
+      challengeMethodCol,
+      providerCol,
+      redirectUrisCol,
+      grantTypesCol,
+    ]);
+
+    const methodCol = col({ name: 'method' });
+    const statusCodeCol = col({
+      name: 'status_code',
+      propertyName: 'statusCode',
+      dataType: { kind: 'integer' },
+    });
+    const promptTokensCol = col({
+      name: 'prompt_tokens',
+      propertyName: 'promptTokens',
+      dataType: { kind: 'integer' },
+    });
+    const messagesCol = col({
+      name: 'messages',
+      dataType: { kind: 'json', shape: 'array' },
+    });
+    const singletonIdCol = col({
+      name: 'singleton_id',
+      dataType: { kind: 'integer', min: 1, max: 1 },
+    });
+    const saltCol = col({ name: 'salt', dataType: { kind: 'binary' } });
+    const apiTable = makeTable('api_logs', [
+      methodCol,
+      statusCodeCol,
+      promptTokensCol,
+      messagesCol,
+      singletonIdCol,
+      saltCol,
+    ]);
+
+    const schema: SchemaMeta = {
+      tables: new Map([
+        ['oauth_clients', oauthTable],
+        ['api_logs', apiTable],
+      ]),
+    };
+
+    const report = inspectSchema(schema);
+    expect(report.lowConfidenceCount).toBe(0);
+
+    const now = new Date(DEFAULT_REFERENCE_DATE.getTime());
+    const ctx = { faker: createCellFaker(77, now), now, row: {}, attempt: 0 };
+
+    expect(String(resolveBuiltinRule(oauthTable, tokenHashCol).generate(ctx))).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
+    expect(String(resolveBuiltinRule(oauthTable, challengeMethodCol).generate(ctx))).toBe('S256');
+    expect(Array.isArray(resolveBuiltinRule(oauthTable, redirectUrisCol).generate(ctx))).toBe(true);
+    expect(resolveBuiltinRule(oauthTable, grantTypesCol).generate(ctx)).toEqual([
+      'authorization_code',
+      'refresh_token',
+    ]);
+    expect(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).toContain(
+      String(resolveBuiltinRule(apiTable, methodCol).generate(ctx)),
+    );
+    expect([200, 201, 204, 400, 401, 404, 500]).toContain(
+      Number(resolveBuiltinRule(apiTable, statusCodeCol).generate(ctx)),
+    );
+    const tokens = Number(resolveBuiltinRule(apiTable, promptTokensCol).generate(ctx));
+    expect(tokens).toBeGreaterThanOrEqual(10);
+    expect(tokens).toBeLessThanOrEqual(4000);
+    expect(resolveBuiltinRule(apiTable, messagesCol).generate(ctx)).toEqual([]);
+    expect(resolveBuiltinRule(apiTable, singletonIdCol).generate(ctx)).toBe(1);
+    const salt = resolveBuiltinRule(apiTable, saltCol).generate(ctx);
+    expect(salt).toBeInstanceOf(Uint8Array);
+    expect((salt as Uint8Array).length).toBe(32);
+  });
+
+  it('keeps generated numbers inside CHECK bounds, even outside the preferred range', () => {
+    const now = new Date(DEFAULT_REFERENCE_DATE.getTime());
+    const cases: readonly (readonly [string, ColumnMeta['dataType'], number, number])[] = [
+      ['big_code', { kind: 'integer', min: 200_000 }, 200_000, Number.MAX_SAFE_INTEGER],
+      ['zork', { kind: 'decimal', min: 50_000 }, 50_000, Number.MAX_SAFE_INTEGER],
+      ['ratio', { kind: 'decimal', min: 0, max: 1 }, 0, 1],
+      ['price', { kind: 'decimal', max: 2 }, 0, 2],
+      ['price_cents', { kind: 'integer', max: 50 }, 0, 50],
+      ['rating', { kind: 'integer', min: 7, max: 9 }, 7, 9],
+      ['quantity', { kind: 'integer', min: 1001 }, 1001, Number.MAX_SAFE_INTEGER],
+      ['status_code', { kind: 'integer', min: 500 }, 500, 599],
+      ['balance_offset', { kind: 'integer', max: -5 }, Number.MIN_SAFE_INTEGER, -5],
+    ];
+
+    for (const [name, dataType, min, max] of cases) {
+      const column = col({ name, dataType });
+      const rule = resolveBuiltinRule(makeTable('things', [column]), column);
+      for (let seed = 0; seed < 50; seed++) {
+        const value = Number(
+          rule.generate({ faker: createCellFaker(seed, now), now, row: {}, attempt: 0 }),
+        );
+        expect(value, name).toBeGreaterThanOrEqual(min);
+        expect(value, name).toBeLessThanOrEqual(max);
+      }
+    }
+  });
+
+  it('does not treat payment_method or shipping_method as an HTTP method', () => {
+    const now = new Date(DEFAULT_REFERENCE_DATE.getTime());
+    for (const name of ['payment_method', 'shipping_method']) {
+      const column = col({ name });
+      const rule = resolveBuiltinRule(makeTable('orders', [column]), column);
+      expect(rule.reason).not.toBe('HTTP method');
+      const value = rule.generate({ faker: createCellFaker(1, now), now, row: {}, attempt: 0 });
+      expect(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).not.toContain(value);
+    }
+  });
 });

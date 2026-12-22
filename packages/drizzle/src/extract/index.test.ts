@@ -10,6 +10,8 @@ import {
   boolean,
   jsonb,
   numeric,
+  check as pgCheck,
+  customType as pgCustomType,
   pgEnum,
   integer as pgInt,
   primaryKey as pgPk,
@@ -234,6 +236,59 @@ describe('extractDrizzleSchema', () => {
     expect(meta?.columns.find((c) => c.name === 'retries')?.defaultValue).toBe(0);
     expect(meta?.columns.find((c) => c.name === 'created_at')?.defaultValue).toBeUndefined();
     expect(meta?.columns.find((c) => c.name === 'created_at')?.hasDefault).toBe(true);
+  });
+
+  it('extracts SQL CHECK equality/range/jsonb_typeof hints and customType SQL types', () => {
+    const bytea = pgCustomType<{ data: Buffer; driverData: Buffer }>({
+      dataType: () => 'bytea',
+    });
+
+    const items = pgTable(
+      'indexed_items',
+      {
+        id: pgInt('id').primaryKey(),
+        direction: pgText('direction').notNull(),
+        dimensions: pgInt('dimensions').notNull(),
+        revision: pgInt('revision').notNull(),
+        messages: jsonb('messages').notNull().default([]),
+        digest: bytea('digest').notNull(),
+      },
+      (t) => [
+        pgCheck('singleton_id', sql`${t.id} = 1`),
+        pgCheck('fixed_direction', sql`${t.direction} = 'inbound'`),
+        pgCheck('dimensions_range', sql`${t.dimensions} BETWEEN 1 AND 2000`),
+        pgCheck('positive_revision', sql`${t.revision} > 0`),
+        pgCheck('messages_array', sql`jsonb_typeof(${t.messages}) = 'array'`),
+      ],
+    );
+
+    const extracted = extractDrizzleSchema({ items });
+    const meta = extracted.schema.tables.get('indexed_items');
+    expect(meta?.columns.find((c) => c.name === 'id')?.dataType).toMatchObject({
+      kind: 'integer',
+      min: 1,
+      max: 1,
+    });
+    expect(meta?.columns.find((c) => c.name === 'direction')?.dataType).toEqual({
+      kind: 'enum',
+      variants: ['inbound'],
+    });
+    expect(meta?.columns.find((c) => c.name === 'dimensions')?.dataType).toMatchObject({
+      kind: 'integer',
+      min: 1,
+      max: 2000,
+    });
+    expect(meta?.columns.find((c) => c.name === 'revision')?.dataType).toMatchObject({
+      kind: 'integer',
+      min: 1,
+    });
+    expect(meta?.columns.find((c) => c.name === 'messages')?.dataType).toEqual({
+      kind: 'json',
+      shape: 'array',
+    });
+    expect(meta?.columns.find((c) => c.name === 'digest')?.dataType).toEqual({
+      kind: 'binary',
+    });
   });
 
   it('rejects mixed dialects or empty schema input', () => {

@@ -1,6 +1,6 @@
 import type { ColumnDataType } from '../../schema/types.ts';
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
-import { matchesExactOrSuffix, matchesPrefix } from './utils.ts';
+import { fitNumericRange, matchesExactOrSuffix, matchesPrefix } from './utils.ts';
 
 type NumericDataType = Extract<ColumnDataType, { kind: 'integer' | 'decimal' }>;
 
@@ -46,6 +46,8 @@ const COUNT_SUFFIXES = [
 
 const ORDERING_SUFFIXES = [
   'sort_order',
+  'sort_index',
+  'chunk_index',
   'display_order',
   'order_index',
   'position',
@@ -58,9 +60,12 @@ const ORDERING_SUFFIXES = [
   'weight',
 ] as const;
 
+const HTTP_STATUS_CODES = [200, 200, 200, 201, 204, 400, 401, 404, 500] as const;
+
 function maxForInteger(dataType: Extract<ColumnDataType, { kind: 'integer' }>): number {
   if (dataType.bytes === 1) return dataType.unsigned ? 255 : 127;
   if (dataType.bytes === 2) return dataType.unsigned ? 65_535 : 32_767;
+  if (dataType.bytes === 8) return Number.MAX_SAFE_INTEGER;
   return 2_147_483_647;
 }
 
@@ -69,10 +74,16 @@ function clampIntRange(
   min: number,
   max: number,
 ): { readonly min: number; readonly max: number } {
-  const limit = maxForInteger(dataType);
-  const clampedMax = Math.min(max, limit);
-  const clampedMin = Math.min(min, clampedMax);
-  return { min: clampedMin, max: clampedMax };
+  const typeMax = Math.min(maxForInteger(dataType), dataType.max ?? Number.POSITIVE_INFINITY);
+  return fitNumericRange({ min, max }, dataType.min, typeMax);
+}
+
+function decimalRange(
+  dataType: Extract<ColumnDataType, { kind: 'decimal' }>,
+  min: number,
+  max: number,
+): { readonly min: number; readonly max: number } {
+  return fitNumericRange({ min, max }, dataType.min, dataType.max);
 }
 
 function formatDecimalValue(
@@ -242,7 +253,7 @@ export function resolveNumericHeuristic(
         generate: ({ faker }) =>
           formatDecimalValue(
             dataType,
-            faker.number.float({ min: 1, max: 5, fractionDigits: scale }),
+            faker.number.float({ ...decimalRange(dataType, 1, 5), fractionDigits: scale }),
             scale,
           ),
       };
@@ -251,7 +262,7 @@ export function resolveNumericHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'rating (1-5)',
-      generate: ({ faker }) => faker.number.int({ min: 1, max: 5 }),
+      generate: ({ faker }) => faker.number.int(clampIntRange(dataType, 1, 5)),
     };
   }
 
@@ -265,7 +276,7 @@ export function resolveNumericHeuristic(
         generate: ({ faker }) =>
           formatDecimalValue(
             dataType,
-            faker.number.float({ min: 0, max: 100, fractionDigits: scale }),
+            faker.number.float({ ...decimalRange(dataType, 0, 100), fractionDigits: scale }),
             scale,
           ),
       };
@@ -274,7 +285,7 @@ export function resolveNumericHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'percentage (0-100)',
-      generate: ({ faker }) => faker.number.int({ min: 0, max: 100 }),
+      generate: ({ faker }) => faker.number.int(clampIntRange(dataType, 0, 100)),
     };
   }
 
@@ -288,7 +299,7 @@ export function resolveNumericHeuristic(
         generate: ({ faker }) =>
           formatDecimalValue(
             dataType,
-            faker.number.float({ min: 10, max: 10_000, fractionDigits: scale }),
+            faker.number.float({ ...decimalRange(dataType, 10, 10_000), fractionDigits: scale }),
             scale,
           ),
       };
@@ -322,12 +333,78 @@ export function resolveNumericHeuristic(
     };
   }
 
-  if (dataType.kind === 'integer' && matchesExactOrSuffix(key, ['version'])) {
+  if (
+    dataType.kind === 'integer' &&
+    matchesExactOrSuffix(key, ['status_code', 'response_status', 'http_status'])
+  ) {
+    const allowed = HTTP_STATUS_CODES.filter(
+      (code) =>
+        code >= (dataType.min ?? Number.NEGATIVE_INFINITY) &&
+        code <= (dataType.max ?? Number.POSITIVE_INFINITY),
+    );
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'HTTP status code',
+      generate: ({ faker }) =>
+        allowed.length > 0
+          ? faker.helpers.arrayElement(allowed)
+          : faker.number.int(clampIntRange(dataType, 200, 599)),
+    };
+  }
+
+  if (
+    dataType.kind === 'integer' &&
+    matchesExactOrSuffix(key, ['response_time', 'latency_ms', 'duration_ms'])
+  ) {
+    const range = clampIntRange(dataType, 10, 1500);
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'response time / duration (ms)',
+      generate: ({ faker }) => faker.number.int(range),
+    };
+  }
+
+  if (dataType.kind === 'integer' && matchesExactOrSuffix(key, ['tokens'])) {
+    const range = clampIntRange(dataType, 10, 4000);
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'AI token count',
+      generate: ({ faker }) => faker.number.int(range),
+    };
+  }
+
+  if (dataType.kind === 'integer' && matchesExactOrSuffix(key, ['dimensions'])) {
+    const range = clampIntRange(dataType, 64, 1536);
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'vector dimensions',
+      generate: ({ faker }) => faker.number.int(range),
+    };
+  }
+
+  if (dataType.kind === 'integer' && matchesExactOrSuffix(key, ['score'])) {
+    const range = clampIntRange(dataType, 0, 100);
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'numeric score (0-100)',
+      generate: ({ faker }) => faker.number.int(range),
+    };
+  }
+
+  if (
+    dataType.kind === 'integer' &&
+    matchesExactOrSuffix(key, ['version', 'revision', 'counter'])
+  ) {
     const range = clampIntRange(dataType, 1, 10);
     return {
       confidence: 'high',
       source: 'heuristic',
-      reason: 'integer version number',
+      reason: 'integer version / revision number',
       generate: ({ faker }) => faker.number.int(range),
     };
   }

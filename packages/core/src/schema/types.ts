@@ -1,6 +1,13 @@
 export type ColumnDataType =
-  | { kind: 'integer'; bytes?: number; unsigned?: boolean }
-  | { kind: 'decimal'; precision?: number; scale?: number; asString?: boolean }
+  | { kind: 'integer'; bytes?: number; unsigned?: boolean; min?: number; max?: number }
+  | {
+      kind: 'decimal';
+      precision?: number;
+      scale?: number;
+      asString?: boolean;
+      min?: number;
+      max?: number;
+    }
   | { kind: 'string'; maxLength?: number }
   | { kind: 'boolean' }
   | { kind: 'uuid' }
@@ -9,7 +16,7 @@ export type ColumnDataType =
   | { kind: 'datetime'; timezone?: boolean }
   | { kind: 'enum'; variants: readonly string[] }
   | { kind: 'array'; element: ColumnDataType }
-  | { kind: 'json' }
+  | { kind: 'json'; shape?: 'array' | 'object' }
   | { kind: 'binary' }
   | { kind: 'unknown'; nativeType: string };
 

@@ -14,7 +14,7 @@ import {
   deriveCountSeed,
   type SeedValue,
 } from '../seed/hash.ts';
-import { createPrng, pickDeterministic, resolveCount } from '../seed/prng.ts';
+import { type CountSpec, createPrng, pickDeterministic, resolveCount } from '../seed/prng.ts';
 import {
   type ConnectPlanNode,
   type ExpandedPlan,
@@ -563,7 +563,6 @@ function findJoinTableFkPair(
     const leftTarget = leftCol.foreignKey.targetTable;
     const rightTarget = rightCol.foreignKey.targetTable;
     if (leftTarget === table.name || rightTarget === table.name) continue;
-    if (leftTarget === rightTarget) continue;
     if (
       (availableRefsByTable.get(leftTarget)?.length ?? 0) > 0 &&
       (availableRefsByTable.get(rightTarget)?.length ?? 0) > 0
@@ -624,6 +623,11 @@ export function synthesizeAutoParents(
 
           // Wire single-column FKs (required + non-unique nullable) to available parent rows
           const tableFactory = factories.get(tableName);
+          const compositeUniqueOrPkCols = new Set<string>();
+          for (const c of table.compositePrimaryKey ?? []) compositeUniqueOrPkCols.add(c);
+          for (const uk of table.compositeUniqueKeys ?? []) {
+            for (const c of uk) compositeUniqueOrPkCols.add(c);
+          }
           for (const col of table.columns) {
             if (boundCols.has(col.propertyName)) continue;
             if (!col.foreignKey || col.hasDefault) continue;
@@ -639,9 +643,13 @@ export function synthesizeAutoParents(
             }
             const parentRefs = availableRefsByTable.get(col.foreignKey.targetTable);
             if (!parentRefs || parentRefs.length === 0) continue;
+            const inCompositeUnique =
+              compositeUniqueOrPkCols.has(col.name) ||
+              compositeUniqueOrPkCols.has(col.propertyName);
             fillOverrides[col.propertyName] = {
               [PICK_FROM_SYMBOL]: true,
               source: parentRefs.length === 1 ? parentRefs[0] : [...parentRefs],
+              ...(col.unique || inCompositeUnique ? { distinct: true } : {}),
             };
             boundCols.add(col.propertyName);
           }
@@ -664,6 +672,7 @@ export function synthesizeAutoParents(
           const firstLeft = leftRefs[0];
           const isSingleLeftRow =
             leftRefs.length === 1 && firstLeft !== undefined && ROW_REF_SYMBOL in firstLeft;
+          const isSelfJoin = leftTarget === rightTarget;
 
           workingNodes.push({
             id: fillId,
@@ -672,19 +681,56 @@ export function synthesizeAutoParents(
             factory: factories.get(tableName),
             left: leftSource,
             right: rightSource,
-            perLeft: isSingleLeftRow ? graph.fillRemaining.count : 1,
+            perLeft: isSingleLeftRow ? (isSelfJoin ? 0 : graph.fillRemaining.count) : 1,
             leftFkColumn: leftCol.name,
             rightFkColumn: rightCol.name,
             groupPath: ['$fillRemaining'],
             overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
           });
         } else {
+          // If a table has a singleton unique/PK column (e.g. CHECK (id = 1) or 1-variant enum)
+          // or a unique single-column FK bound to explicit single RowRefs, cap count accordingly.
+          let fillCount: CountSpec = graph.fillRemaining.count;
+          if (table) {
+            let maxUniqueCap: number | undefined;
+            for (const col of table.columns) {
+              if (!col.unique) continue;
+              if (
+                (col.dataType.kind === 'integer' || col.dataType.kind === 'decimal') &&
+                col.dataType.min !== undefined &&
+                col.dataType.min === col.dataType.max
+              ) {
+                maxUniqueCap = 1;
+              } else if (col.dataType.kind === 'enum' && col.dataType.variants.length > 0) {
+                maxUniqueCap =
+                  maxUniqueCap === undefined
+                    ? col.dataType.variants.length
+                    : Math.min(maxUniqueCap, col.dataType.variants.length);
+              }
+              if (col.foreignKey) {
+                const parentRefs = availableRefsByTable.get(col.foreignKey.targetTable);
+                if (parentRefs?.every((r) => ROW_REF_SYMBOL in r)) {
+                  maxUniqueCap =
+                    maxUniqueCap === undefined
+                      ? parentRefs.length
+                      : Math.min(maxUniqueCap, parentRefs.length);
+                }
+              }
+            }
+            if (maxUniqueCap !== undefined) {
+              const requested =
+                typeof fillCount === 'number' ? fillCount : Math.max(fillCount.min, fillCount.max);
+              if (requested > maxUniqueCap) {
+                fillCount = maxUniqueCap;
+              }
+            }
+          }
           workingNodes.push({
             id: fillId,
             kind: 'addMany',
             tableName,
             factory: factories.get(tableName),
-            count: graph.fillRemaining.count,
+            count: fillCount,
             groupPath: ['$fillRemaining'],
             overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
             autoSynthesized: true,
@@ -702,16 +748,64 @@ export function synthesizeAutoParents(
   const autoParentOrder: string[] = [];
   const visitingAuto = new Set<string>();
 
-  const ensureAutoParent = (tableName: string): RowRef => {
+  const getMaxCount = (count: CountSpec): number => (typeof count === 'number' ? count : count.max);
+
+  const ensureAutoParentNode = (tableName: string, minCount = 1): RowPlanNode => {
     const existing = autoParentNodes.get(tableName);
     if (existing) {
-      return { [ROW_REF_SYMBOL]: true, id: existing.id, tableName };
+      const existingCount = getMaxCount(existing.count);
+      if (minCount > existingCount) {
+        const upgraded: RowPlanNode = {
+          ...existing,
+          kind: 'addMany',
+          count: minCount,
+        };
+        autoParentNodes.set(tableName, upgraded);
+        // If this upgraded auto-parent itself has unique FKs, upgrade its parents too
+        const table = schema.tables.get(tableName);
+        if (table && upgraded.overrides) {
+          const nextOverrides: Record<string, unknown> = { ...upgraded.overrides };
+          let changed = false;
+          for (const col of table.columns) {
+            if (
+              col.unique &&
+              col.foreignKey &&
+              col.foreignKey.targetTable !== tableName &&
+              schema.tables.has(col.foreignKey.targetTable)
+            ) {
+              const parentNode = ensureAutoParentNode(col.foreignKey.targetTable, minCount);
+              nextOverrides[col.propertyName] = {
+                [PICK_FROM_SYMBOL]: true,
+                source: {
+                  [ROWS_REF_SYMBOL]: true,
+                  id: parentNode.id,
+                  tableName: parentNode.tableName,
+                },
+                distinct: true,
+              };
+              changed = true;
+            }
+          }
+          if (changed) {
+            autoParentNodes.set(tableName, { ...upgraded, overrides: nextOverrides });
+          }
+        }
+        return autoParentNodes.get(tableName) ?? upgraded;
+      }
+      return existing;
     }
 
     const id = `$auto_${tableName}`;
-    const ref: RowRef = { [ROW_REF_SYMBOL]: true, id, tableName };
     if (visitingAuto.has(tableName)) {
-      return ref;
+      return {
+        id,
+        kind: minCount > 1 ? 'addMany' : 'add',
+        tableName,
+        factory: factories.get(tableName),
+        count: minCount,
+        groupPath: ['$autoParent'],
+        autoSynthesized: true,
+      };
     }
 
     visitingAuto.add(tableName);
@@ -729,7 +823,12 @@ export function synthesizeAutoParents(
         if (!cfkCols.every((c) => !c.nullable && !c.hasDefault)) continue;
         const leadCol = cfkCols[0];
         if (leadCol && !boundCols.has(leadCol.propertyName)) {
-          overrides[leadCol.propertyName] = ensureAutoParent(cfk.targetTable);
+          const parentNode = ensureAutoParentNode(cfk.targetTable, 1);
+          overrides[leadCol.propertyName] = {
+            [ROW_REF_SYMBOL]: true,
+            id: parentNode.id,
+            tableName: cfk.targetTable,
+          };
           for (const c of cfkCols) boundCols.add(c.propertyName);
         }
       }
@@ -743,7 +842,25 @@ export function synthesizeAutoParents(
           col.foreignKey.targetTable !== tableName &&
           schema.tables.has(col.foreignKey.targetTable)
         ) {
-          overrides[col.propertyName] = ensureAutoParent(col.foreignKey.targetTable);
+          if (col.unique && minCount > 1) {
+            const parentNode = ensureAutoParentNode(col.foreignKey.targetTable, minCount);
+            overrides[col.propertyName] = {
+              [PICK_FROM_SYMBOL]: true,
+              source: {
+                [ROWS_REF_SYMBOL]: true,
+                id: parentNode.id,
+                tableName: col.foreignKey.targetTable,
+              },
+              distinct: true,
+            };
+          } else {
+            const parentNode = ensureAutoParentNode(col.foreignKey.targetTable, 1);
+            overrides[col.propertyName] = {
+              [ROW_REF_SYMBOL]: true,
+              id: parentNode.id,
+              tableName: col.foreignKey.targetTable,
+            };
+          }
           boundCols.add(col.propertyName);
         }
       }
@@ -751,10 +868,10 @@ export function synthesizeAutoParents(
 
     const node: RowPlanNode = {
       id,
-      kind: 'add',
+      kind: minCount > 1 ? 'addMany' : 'add',
       tableName,
       factory: factories.get(tableName),
-      count: 1,
+      count: minCount,
       groupPath: ['$autoParent'],
       overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
       autoSynthesized: true,
@@ -762,7 +879,17 @@ export function synthesizeAutoParents(
     autoParentNodes.set(tableName, node);
     autoParentOrder.push(tableName);
     visitingAuto.delete(tableName);
-    return ref;
+    return node;
+  };
+
+  const ensureAutoParent = (tableName: string): RowRef => {
+    const node = ensureAutoParentNode(tableName, 1);
+    return { [ROW_REF_SYMBOL]: true, id: node.id, tableName };
+  };
+
+  const ensureAutoParentBatch = (tableName: string, count: number): RowsRef => {
+    const node = ensureAutoParentNode(tableName, Math.max(1, count));
+    return { [ROWS_REF_SYMBOL]: true, id: node.id, tableName };
   };
 
   const canInheritFromAncestors = (
@@ -798,14 +925,37 @@ export function synthesizeAutoParents(
     return false;
   };
 
+  const findCompositeUniqueFkColumns = (table: TableMeta): Set<string> => {
+    const distinctLeadCols = new Set<string>();
+    const pairs: (readonly string[])[] = [];
+    if (table.compositePrimaryKey && table.compositePrimaryKey.length === 2) {
+      pairs.push(table.compositePrimaryKey);
+    }
+    for (const uk of table.compositeUniqueKeys ?? []) {
+      if (uk.length === 2) pairs.push(uk);
+    }
+    for (const [a, b] of pairs) {
+      if (!a || !b) continue;
+      const colA = findColumnByPropOrSqlName(table, a);
+      const colB = findColumnByPropOrSqlName(table, b);
+      if (colA?.foreignKey && colB?.foreignKey) {
+        distinctLeadCols.add(colA.propertyName);
+      }
+    }
+    return distinctLeadCols;
+  };
+
   const patchOverrides = (
     table: TableMeta,
     overrides: Readonly<Record<string, unknown>> | undefined,
     ancestorTables: readonly string[],
     nodeFactory?: FactoryDefinition,
+    batchMaxCount = 1,
   ): Readonly<Record<string, unknown>> | undefined => {
     let patched: Record<string, unknown> | undefined;
     const boundCompositeCols = new Set<string>();
+    const distinctPairLeads =
+      batchMaxCount > 1 ? findCompositeUniqueFkColumns(table) : new Set<string>();
 
     // Handle composite foreign keys first so companion columns share a single parent row
     for (const cfk of table.compositeForeignKeys ?? []) {
@@ -832,6 +982,23 @@ export function synthesizeAutoParents(
       for (const c of cfkCols) boundCompositeCols.add(c.propertyName);
     }
 
+    // Track how many required FKs on this table point to the same target (e.g. self-join user_blocks)
+    const unboundFkCountByTarget = new Map<string, number>();
+    for (const col of table.columns) {
+      if (boundCompositeCols.has(col.propertyName)) continue;
+      if (!col.foreignKey || col.nullable || col.hasDefault) continue;
+      if (col.foreignKey.targetTable === table.name) continue;
+      if (!schema.tables.has(col.foreignKey.targetTable)) continue;
+      if (hasExplicitColumnOverride(table, overrides, col)) continue;
+      if (canInheritFromAncestors(table, col, ancestorTables)) continue;
+      unboundFkCountByTarget.set(
+        col.foreignKey.targetTable,
+        (unboundFkCountByTarget.get(col.foreignKey.targetTable) ?? 0) + 1,
+      );
+    }
+
+    const seenSameTargetFk = new Set<string>();
+
     for (const col of table.columns) {
       if (boundCompositeCols.has(col.propertyName)) continue;
       if (!col.foreignKey || col.nullable || col.hasDefault) continue;
@@ -851,7 +1018,30 @@ export function synthesizeAutoParents(
       if (!patched) {
         patched = { ...(overrides ?? {}) };
       }
-      patched[col.propertyName] = ensureAutoParent(col.foreignKey.targetTable);
+      const target = col.foreignKey.targetTable;
+      const isSecondFkToSameTarget = seenSameTargetFk.has(target);
+      seenSameTargetFk.add(target);
+      const hasMultipleFksToSameTarget = (unboundFkCountByTarget.get(target) ?? 0) > 1;
+
+      if (batchMaxCount > 1 && (col.unique || distinctPairLeads.has(col.propertyName))) {
+        const minParents = hasMultipleFksToSameTarget ? Math.max(batchMaxCount, 2) : batchMaxCount;
+        patched[col.propertyName] = {
+          [PICK_FROM_SYMBOL]: true,
+          source: ensureAutoParentBatch(target, minParents),
+          distinct: true,
+        };
+      } else if (hasMultipleFksToSameTarget) {
+        // Two unbound FKs to the same target table (e.g. blockerId & blockedId -> users):
+        // ensure >= 2 parent rows and avoid picking the same row on the second FK.
+        const minParents = Math.max(batchMaxCount, 2);
+        patched[col.propertyName] = {
+          [PICK_FROM_SYMBOL]: true,
+          source: ensureAutoParentBatch(target, minParents),
+          ...(isSecondFkToSameTarget ? { avoidSameRowTarget: true } : {}),
+        };
+      } else {
+        patched[col.propertyName] = ensureAutoParent(target);
+      }
     }
 
     return patched ?? overrides;
@@ -872,11 +1062,13 @@ export function synthesizeAutoParents(
             effectiveAncestors = [...ancestorTables, srcTable];
           }
         }
+        const batchMax = node.kind === 'addMany' ? getMaxCount(node.count) : 1;
         const nextOverrides = patchOverrides(
           table,
           node.overrides,
           effectiveAncestors,
           node.factory,
+          batchMax,
         );
         return nextOverrides === node.overrides ? node : { ...node, overrides: nextOverrides };
       }
@@ -929,6 +1121,7 @@ export function expandPlan(
   const rowsByTable = new Map<string, ExpandedRowSpec[]>();
   const unanchoredCallCounter = new Map<string, number>();
   const existingJoinPairs = new Set<string>();
+  const usedUniqueFkTargets = new Map<string, Set<string>>();
 
   let rowSeq = 0;
   const nextRowId = (tableName: string): string => `${tableName}:${rowSeq++}`;
@@ -1075,7 +1268,39 @@ export function expandPlan(
           column: col?.name ?? key,
           tableSalt,
         });
-        const targetRowId = pickDeterministic(candidates, pickSeed);
+
+        let pool: readonly string[] = candidates;
+        const requireDistinct = Boolean(col?.unique || value.distinct);
+        const uniqueKey = `${table.name}.${colProp}`;
+        if (requireDistinct) {
+          const used = usedUniqueFkTargets.get(uniqueKey);
+          if (used && used.size > 0) {
+            const unused = pool.filter((id) => !used.has(id));
+            if (unused.length > 0) pool = unused;
+          }
+        }
+        if (value.avoidSameRowTarget) {
+          const targetTableForCol = col?.foreignKey?.targetTable;
+          const sameRowTargets = new Set(
+            edges
+              .filter((e) => !targetTableForCol || e.targetTable === targetTableForCol)
+              .map((e) => e.targetRowId),
+          );
+          if (sameRowTargets.size > 0) {
+            const nonSelf = pool.filter((id) => !sameRowTargets.has(id));
+            if (nonSelf.length > 0) pool = nonSelf;
+          }
+        }
+
+        const targetRowId = pickDeterministic(pool, pickSeed);
+        if (requireDistinct) {
+          let used = usedUniqueFkTargets.get(uniqueKey);
+          if (!used) {
+            used = new Set<string>();
+            usedUniqueFkTargets.set(uniqueKey, used);
+          }
+          used.add(targetRowId);
+        }
         const targetSpec = rowsById.get(targetRowId);
         const pickedTable = targetSpec?.tableName ?? '';
         const compositeMatch = col ? findCompositeFkForColumn(table, col, pickedTable) : undefined;

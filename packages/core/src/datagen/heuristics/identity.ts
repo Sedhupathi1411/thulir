@@ -358,6 +358,26 @@ export function resolveIdentityHeuristic(
     };
   }
 
+  if (matchesExactOrSuffix(key, ['nickname', 'nick_name'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'person nickname',
+      generate: ({ faker, attempt }) =>
+        applyUniqueSalt(faker.person.firstName(), attempt, '_', maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['site_name'])) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'site name',
+      generate: ({ faker, attempt }) =>
+        applyUniqueSalt(faker.company.name(), attempt, ' ', maxLength),
+    };
+  }
+
   if (key === 'name') {
     const firstCol = findSiblingColumn(table, column, ['first_name', 'given_name']);
     const lastCol = findSiblingColumn(table, column, ['last_name', 'family_name', 'surname']);

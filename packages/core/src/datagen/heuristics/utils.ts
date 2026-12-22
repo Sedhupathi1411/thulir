@@ -211,3 +211,26 @@ export function dateOnOrAfter(base: Date, now: Date, faker: Faker, strictlyAfter
   });
   return new Date(baseMs + delta);
 }
+
+/**
+ * Fits a preferred numeric range inside hard bounds (SQL CHECK constraints, integer width).
+ * When the two do not overlap, returns a same-sized window at the nearest bound so generated
+ * values always satisfy the constraint and still vary.
+ */
+export function fitNumericRange(
+  preferred: { readonly min: number; readonly max: number },
+  lower = Number.NEGATIVE_INFINITY,
+  upper = Number.POSITIVE_INFINITY,
+): { readonly min: number; readonly max: number } {
+  const min = Math.max(preferred.min, lower);
+  const max = Math.min(preferred.max, upper);
+  if (min <= max) return { min, max };
+
+  const span = preferred.max - preferred.min;
+  if (lower > preferred.max) {
+    return { min: lower, max: Math.max(lower, Math.min(upper, lower + span)) };
+  }
+  // Stay non-negative unless the constraint itself forces negative values
+  const floor = upper >= 0 ? 0 : Number.NEGATIVE_INFINITY;
+  return { min: Math.min(upper, Math.max(lower, floor, upper - span)), max: upper };
+}

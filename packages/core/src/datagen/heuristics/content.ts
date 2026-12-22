@@ -22,6 +22,7 @@ const DESCRIPTIVE_SUFFIXES = [
   'detail',
   'details',
   'prompt',
+  'text',
 ] as const;
 
 const APPAREL_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'] as const;
@@ -295,6 +296,23 @@ export function resolveContentHeuristic(
       source: 'heuristic',
       reason: 'user / member role',
       generate: ({ faker }) => clampString(faker.helpers.arrayElement(pool), maxLength),
+    };
+  }
+
+  if (matchesExactOrSuffix(key, ['error', 'last_error', 'error_message'])) {
+    if (column.nullable) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'nullable error message defaults to null',
+        generate: () => null,
+      };
+    }
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'error message',
+      generate: ({ faker }) => clampString(faker.lorem.sentence(), maxLength),
     };
   }
 

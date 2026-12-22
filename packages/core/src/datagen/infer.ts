@@ -71,12 +71,28 @@ function resolveArrayRule(
         generate: ({ faker }) => [faker.string.alphanumeric(32)],
       };
     }
-    if (matchesExactOrSuffix(key, ['urls', 'links', 'images', 'photos'])) {
+    if (matchesExactOrSuffix(key, ['urls', 'uris', 'links', 'images', 'photos'])) {
       return {
         confidence: 'high',
         source: 'heuristic',
         reason: 'URL array',
         generate: ({ faker }) => [faker.internet.url()],
+      };
+    }
+    if (matchesExactOrSuffix(key, ['grant_types'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'OAuth grant types',
+        generate: () => ['authorization_code', 'refresh_token'],
+      };
+    }
+    if (matchesExactOrSuffix(key, ['response_types'])) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'OAuth response types',
+        generate: () => ['code'],
       };
     }
     if (matchesExactOrSuffix(key, ['emails'])) {
@@ -173,13 +189,34 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     };
   }
 
-  if (column.primaryKey && (column.dataType.kind === 'uuid' || column.dataType.kind === 'string')) {
+  const isInCompositePk =
+    table.compositePrimaryKey?.includes(column.name) ||
+    table.compositePrimaryKey?.includes(column.propertyName);
+
+  if (
+    (column.primaryKey || (isInCompositePk && normalizedColumnKey(column) === 'id')) &&
+    (column.dataType.kind === 'uuid' || column.dataType.kind === 'string')
+  ) {
     const maxLength = column.dataType.kind === 'string' ? column.dataType.maxLength : undefined;
     return {
       confidence: 'high',
       source: 'heuristic',
       reason: 'primary key deterministic UUID',
       generate: ({ faker }) => clampString(faker.string.uuid(), maxLength),
+    };
+  }
+
+  if (
+    column.dataType.kind === 'integer' &&
+    column.dataType.min !== undefined &&
+    column.dataType.min === column.dataType.max
+  ) {
+    const fixedVal = column.dataType.min;
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: `SQL check constant (= ${fixedVal})`,
+      generate: () => fixedVal,
     };
   }
 
@@ -233,6 +270,42 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
   if (column.dataType.kind === 'array') {
     const arrayRule = resolveArrayRule(input, column.dataType.element);
     if (arrayRule) return arrayRule;
+  }
+
+  if (column.dataType.kind === 'json' && column.dataType.shape === 'array') {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'JSON array',
+      generate: () => [],
+    };
+  }
+
+  if (
+    column.dataType.kind === 'binary' &&
+    matchesExactOrSuffix(key, [
+      'password_hash',
+      'passwordhash',
+      'salt',
+      'public_key',
+      'private_key',
+      'secret',
+      'key',
+      'hash',
+    ])
+  ) {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: 'binary cryptographic bytes',
+      generate: ({ faker }) => {
+        const bytes = new Uint8Array(32);
+        for (let i = 0; i < bytes.length; i++) {
+          bytes[i] = faker.number.int({ min: 0, max: 255 });
+        }
+        return bytes;
+      },
+    };
   }
 
   if (

@@ -877,5 +877,61 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     const memberIds = new Set(seededMembers.map((m) => m.id));
     expect(seededLogs).toHaveLength(3);
     expect(seededLogs.every((l) => l.memberId !== null && memberIds.has(l.memberId))).toBe(true);
+
+    // 5. addMany on 1:1 unique-FK and self-join composite-PK tables synthesizes distinct auto-parents without collisions
+    const accountsTbl = sqliteTable('accounts', {
+      id: text('id').primaryKey(),
+      email: text('email').notNull().unique(),
+    });
+    const settingsTbl = sqliteTable('account_settings', {
+      accountId: text('account_id')
+        .primaryKey()
+        .references(() => accountsTbl.id),
+      darkmode: integer('darkmode').notNull(),
+    });
+    const blocksTbl = sqliteTable(
+      'account_blocks',
+      {
+        blockerId: text('blocker_id')
+          .notNull()
+          .references(() => accountsTbl.id),
+        blockedId: text('blocked_id')
+          .notNull()
+          .references(() => accountsTbl.id),
+      },
+      (t) => [primaryKey({ columns: [t.blockerId, t.blockedId] })],
+    );
+
+    const uniqueAutoDdl = `
+      CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+      CREATE TABLE account_settings (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+        darkmode INTEGER NOT NULL
+      );
+      CREATE TABLE account_blocks (
+        blocker_id TEXT NOT NULL REFERENCES accounts(id),
+        blocked_id TEXT NOT NULL REFERENCES accounts(id),
+        PRIMARY KEY (blocker_id, blocked_id),
+        CHECK (blocker_id <> blocked_id)
+      );
+    `;
+    const uniqueAutoSchema = { accountsTbl, settingsTbl, blocksTbl };
+    const { db: uniqueAutoDb } = createSqliteHarness(uniqueAutoDdl, uniqueAutoSchema);
+    const uniqueAutoThulir = createThulir({ schema: uniqueAutoSchema, seed: 'unique-auto-v1' });
+
+    const settingsOnly = uniqueAutoThulir.defineScenario('settings-only', (p) => {
+      p.addMany(settingsTbl, 3);
+    });
+    await uniqueAutoThulir.runScenario(uniqueAutoDb, settingsOnly, { mode: 'reset' });
+    expect(await uniqueAutoDb.select().from(settingsTbl)).toHaveLength(3);
+    expect(await uniqueAutoDb.select().from(accountsTbl)).toHaveLength(3);
+
+    const blocksOnly = uniqueAutoThulir.defineScenario('blocks-only', (p) => {
+      p.addMany(blocksTbl, 2);
+    });
+    await uniqueAutoThulir.runScenario(uniqueAutoDb, blocksOnly, { mode: 'reset' });
+    const seededBlocks = await uniqueAutoDb.select().from(blocksTbl);
+    expect(seededBlocks).toHaveLength(2);
+    expect(seededBlocks.every((b) => b.blockerId !== b.blockedId)).toBe(true);
   });
 });

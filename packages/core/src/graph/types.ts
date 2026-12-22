@@ -26,6 +26,10 @@ export type RowSource<TRow = unknown> = RowsRef<TRow> | readonly (RowRef<TRow> |
 export interface PickFromRef<out TRow = unknown> {
   readonly [PICK_FROM_SYMBOL]: true;
   readonly source: RowSource<TRow>;
+  /** Internal hint: prefer candidates not yet chosen by earlier rows for this FK column. */
+  readonly distinct?: boolean;
+  /** Internal hint: avoid picking the same row ID already bound to another FK to the same target table on this row. */
+  readonly avoidSameRowTarget?: boolean;
 }
 
 export type FieldValueOrRef<
