@@ -1,3 +1,4 @@
+import { parseArgs } from 'node:util';
 import type { SeedMode, SeedValue } from '@thulir/core';
 import { type DryRunCommandOptions, executeDryRunCommand } from './commands/dry-run.ts';
 import { executeInspectCommand, type InspectCommandOptions } from './commands/inspect.ts';
@@ -30,10 +31,40 @@ export {
 
 export const CLI_VERSION = '0.0.1';
 
+const SEED_MODES: readonly SeedMode[] = ['reset', 'skipExisting', 'append'];
+
+const FLAGS = {
+  mode: { type: 'string' },
+  target: { type: 'string' },
+  seed: { type: 'string' },
+  'dry-run': { type: 'boolean' },
+  'show-samples': { type: 'boolean' },
+  'allow-prod': { type: 'boolean' },
+  json: { type: 'boolean' },
+  'low-only': { type: 'boolean' },
+  schema: { type: 'string' },
+  cwd: { type: 'string' },
+} as const;
+
+type FlagName = keyof typeof FLAGS;
+
+const COMMANDS: Readonly<
+  Record<string, { readonly maxTargets: 0 | 1; readonly flags: readonly FlagName[] }>
+> = {
+  run: {
+    maxTargets: 1,
+    flags: ['mode', 'target', 'seed', 'dry-run', 'show-samples', 'allow-prod', 'cwd'],
+  },
+  'dry-run': { maxTargets: 1, flags: ['seed', 'show-samples', 'cwd'] },
+  validate: { maxTargets: 1, flags: ['cwd'] },
+  inspect: { maxTargets: 0, flags: ['json', 'low-only', 'schema', 'cwd'] },
+};
+
 export interface ParsedCliArgs {
-  readonly command?: string;
-  readonly target?: string;
+  readonly command: string;
+  readonly scenario?: string;
   readonly mode?: SeedMode;
+  readonly target?: string;
   readonly seed?: SeedValue;
   readonly dryRun: boolean;
   readonly allowProd: boolean;
@@ -44,75 +75,57 @@ export interface ParsedCliArgs {
   readonly cwd?: string;
 }
 
+/**
+ * Strict on purpose: a mistyped flag must never fall back to a default that writes data.
+ * Throws with a readable message on anything it does not recognise.
+ */
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
-  let command: string | undefined;
-  let target: string | undefined;
-  let mode: SeedMode | undefined;
-  let seed: SeedValue | undefined;
-  let dryRun = false;
-  let allowProd = false;
-  let showSamples = false;
-  let json = false;
-  let lowOnly = false;
-  let schema: string | undefined;
-  let cwd: string | undefined;
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    options: FLAGS,
+    allowPositionals: true,
+    strict: true,
+  });
+  const [command, scenario, ...extra] = positionals;
+  const spec = command && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+  if (!command || !spec) {
+    throw new Error(command ? `Unknown command: ${command}` : 'Missing command');
+  }
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (!arg) continue;
-
-    if (arg === '--dry-run') {
-      dryRun = true;
-    } else if (arg === '--allow-prod') {
-      allowProd = true;
-    } else if (arg === '--show-samples') {
-      showSamples = true;
-    } else if (arg === '--json') {
-      json = true;
-    } else if (arg === '--low-only') {
-      lowOnly = true;
-    } else if (arg === '--mode' && argv[i + 1]) {
-      const value = argv[++i];
-      if (value === 'reset' || value === 'skipExisting' || value === 'append') {
-        mode = value;
-      }
-    } else if (arg === '--seed' && argv[i + 1]) {
-      seed = argv[++i];
-    } else if (arg === '--schema' && argv[i + 1]) {
-      schema = argv[++i];
-    } else if (arg === '--cwd' && argv[i + 1]) {
-      cwd = argv[++i];
-    } else if (!arg.startsWith('-')) {
-      if (!command) {
-        command = arg;
-      } else if (!target) {
-        target = arg;
-      }
-    } else if (!command) {
-      command = arg;
+  const unexpected = spec.maxTargets === 0 ? positionals.slice(1) : extra;
+  if (unexpected.length > 0) {
+    throw new Error(`Unexpected argument for "${command}": ${unexpected.join(' ')}`);
+  }
+  for (const [flag, value] of Object.entries(values)) {
+    if (!spec.flags.includes(flag as FlagName)) {
+      throw new Error(`--${flag} does not apply to "${command}"`);
     }
+    if (value === '') throw new Error(`--${flag} needs a value`);
+  }
+
+  const mode = SEED_MODES.find((m) => m === values.mode);
+  if (values.mode !== undefined && !mode) {
+    throw new Error(`Invalid --mode "${values.mode}". Use one of: ${SEED_MODES.join(', ')}`);
   }
 
   return {
     command,
-    target,
+    scenario,
     mode,
-    seed,
-    dryRun,
-    allowProd,
-    showSamples,
-    json,
-    lowOnly,
-    schema,
-    cwd,
+    target: values.target,
+    seed: values.seed,
+    dryRun: values['dry-run'] ?? false,
+    allowProd: values['allow-prod'] ?? false,
+    showSamples: values['show-samples'] ?? false,
+    json: values.json ?? false,
+    lowOnly: values['low-only'] ?? false,
+    schema: values.schema,
+    cwd: values.cwd,
   };
 }
 
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
-  const parsed = parseCliArgs(argv);
-  const { command, target } = parsed;
-
-  if (!command || command === '--help' || command === '-h') {
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     console.log(
       [
         'thulir (துளிர்) — Deterministic, git-safe database seeding',
@@ -126,11 +139,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         '  inspect              See which columns get realistic data vs. generic placeholders',
         '',
         'Options:',
-        '  --mode <mode>        Execution mode: reset | skipExisting | append',
+        '  --mode <mode>        Required to write: reset | skipExisting | append',
+        '  --target <address>   Database that reset may clear (required for remote databases)',
         '  --seed <value>       Override scenario root seed',
         '  --dry-run            Preview planned rows without writing to the database',
         '  --show-samples       Print sample generated rows',
-        '  --allow-prod         Bypass production target safety guard',
+        '  --allow-prod         Write even if the target looks like production',
         '  --low-only           Show only low-confidence columns (inspect)',
         '  --json               Output machine-readable JSON (inspect)',
         '  --schema <path>      Drizzle schema file or directory (inspect, auto-reads drizzle.config.*)',
@@ -140,19 +154,31 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return 0;
   }
 
-  if (command === '--version' || command === '-v') {
+  if (argv[0] === '--version' || argv[0] === '-v') {
     console.log(`thulir ${CLI_VERSION}`);
     return 0;
   }
 
+  let parsed: ParsedCliArgs;
+  try {
+    parsed = parseCliArgs(argv);
+  } catch (err) {
+    console.error(
+      `${err instanceof Error ? err.message : String(err)}\nRun "thulir --help" for usage.`,
+    );
+    return 1;
+  }
+  const { command, scenario } = parsed;
+
   if (command === 'run') {
-    if (!target) {
+    if (!scenario) {
       console.error('Missing scenario name. Usage: thulir run <scenario>');
       return 1;
     }
     return executeRunCommand({
-      scenario: target,
+      scenario,
       mode: parsed.mode,
+      target: parsed.target,
       seed: parsed.seed,
       dryRun: parsed.dryRun,
       allowProd: parsed.allowProd,
@@ -162,12 +188,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   }
 
   if (command === 'dry-run') {
-    if (!target) {
+    if (!scenario) {
       console.error('Missing scenario name. Usage: thulir dry-run <scenario>');
       return 1;
     }
     return executeDryRunCommand({
-      scenario: target,
+      scenario,
       seed: parsed.seed,
       showSamples: parsed.showSamples,
       cwd: parsed.cwd,
@@ -175,18 +201,13 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   }
 
   if (command === 'validate') {
-    return executeValidateCommand({ scenario: target, cwd: parsed.cwd });
+    return executeValidateCommand({ scenario, cwd: parsed.cwd });
   }
 
-  if (command === 'inspect') {
-    return executeInspectCommand({
-      cwd: parsed.cwd,
-      schema: parsed.schema,
-      json: parsed.json,
-      lowOnly: parsed.lowOnly,
-    });
-  }
-
-  console.error(`Unknown command: ${command}. Run "thulir --help" for usage.`);
-  return 1;
+  return executeInspectCommand({
+    cwd: parsed.cwd,
+    schema: parsed.schema,
+    json: parsed.json,
+    lowOnly: parsed.lowOnly,
+  });
 }

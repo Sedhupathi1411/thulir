@@ -333,7 +333,7 @@ describe('Phase 2 Data Engine & Cell DAG — real in-memory SQLite + Drizzle', (
 
     const pendingOrder = plan.add(orderFactory.traits.pending, { userId: alice });
 
-    const seeded = await plan.push({ mode: 'reset' });
+    const seeded = await plan.push({ mode: 'reset', target: 'local' });
 
     // Async dataset loader was cached and called only once across both organizations
     expect(loaderCalls).toBe(1);
@@ -416,7 +416,7 @@ describe('Phase 2 Data Engine & Cell DAG — real in-memory SQLite + Drizzle', (
     const o1 = plan.add(serialOrderFactory);
     const items = plan.addMany(serialItemFactory, 2, { orderId: o1 });
 
-    const seeded = await plan.push({ mode: 'reset' });
+    const seeded = await plan.push({ mode: 'reset', target: 'local' });
 
     const matOrder = seeded.get(o1);
     const [matItem1, matItem2] = seeded.get(items);

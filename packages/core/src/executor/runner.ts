@@ -21,6 +21,11 @@ export interface PushOptions {
   readonly mode?: SeedMode;
   readonly dryRun?: boolean;
   readonly showSamples?: boolean;
+  /**
+   * The database `reset` is meant to clear, e.g. `ep-staging.neon.tech/app`. Required for remote
+   * databases not listed in `targets.resettable`; the reset is refused if it does not match.
+   */
+  readonly target?: string;
 }
 
 export interface ExecutePlanOptions extends PushOptions {
@@ -211,6 +216,86 @@ function buildPkWhereClause(
   return where;
 }
 
+interface UpsertGroup {
+  readonly targetColumns: readonly string[];
+  readonly updateColumns: readonly string[];
+  readonly items: PreparedRowItem[];
+}
+
+/** Columns the caller passed, minus the conflict target and primary key, which never change. */
+function resolveUpsertUpdateColumns(
+  table: TableMeta,
+  spec: ExpandedRowSpec,
+  targetColumns: readonly string[],
+): readonly string[] {
+  const fixed = new Set([
+    ...targetColumns,
+    ...normalizeColumnPropNames(table, table.compositePrimaryKey ?? []),
+    ...table.columns.filter((c) => c.primaryKey).map((c) => c.propertyName),
+  ]);
+  const provided = spec.upsertProvidedColumns ?? Object.keys(spec.overrides);
+  return normalizeColumnPropNames(table, provided).filter((name) => !fixed.has(name));
+}
+
+async function runUpsertGroup(
+  adapter: OrmAdapter,
+  table: TableMeta,
+  group: UpsertGroup,
+  onExisting: (item: PreparedRowItem) => void,
+): Promise<readonly (readonly [PreparedRowItem, Record<string, unknown>])[]> {
+  const { targetColumns, updateColumns, items } = group;
+  const signatures = items.map((i) => buildRowKeySignature(table, i.values, targetColumns));
+
+  const keys = items
+    .filter((_, idx) => signatures[idx] !== undefined)
+    .map(({ values }) =>
+      Object.fromEntries(targetColumns.map((c) => [c, readRowValue(table, values, c)])),
+    );
+  const existingBySignature = new Map<string, Record<string, unknown>>();
+  if (keys.length > 0) {
+    const rows = await adapter.findExisting({
+      tableName: table.name,
+      matchColumns: targetColumns,
+      keys,
+    });
+    for (const row of rows) {
+      const signature = buildRowKeySignature(table, row, targetColumns);
+      if (signature) existingBySignature.set(signature, { ...row });
+    }
+  }
+
+  const results: [PreparedRowItem, Record<string, unknown>][] = [];
+  const toWrite: PreparedRowItem[] = [];
+  items.forEach((item, idx) => {
+    const signature = signatures[idx];
+    const existing = signature ? existingBySignature.get(signature) : undefined;
+    if (existing) onExisting(item);
+    if (existing && updateColumns.length === 0) {
+      results.push([item, existing]);
+    } else {
+      toWrite.push(item);
+    }
+  });
+
+  if (toWrite.length > 0) {
+    const returned = await adapter.upsertBatch({
+      tableName: table.name,
+      rows: toWrite.map((i) => i.values),
+      targetColumns,
+      updateColumns,
+    });
+    if (returned.length !== toWrite.length) {
+      throw new Error(
+        `Upsert into "${table.name}" returned ${returned.length} of ${toWrite.length} rows, so child rows cannot be linked safely.`,
+      );
+    }
+    toWrite.forEach((item, idx) => {
+      results.push([item, returned[idx] ?? item.values]);
+    });
+  }
+  return results;
+}
+
 export async function executePlan(
   graph: PlanGraph,
   schema: SchemaMeta,
@@ -310,9 +395,16 @@ export async function executePlan(
     const pendingDeferredFkEdges: PendingDeferredFkEdge[] = [];
     const pendingDeferredFkValues: PendingDeferredFkValue[] = [];
 
-    await adapter.runAtomic(async (txAdapter) => {
+    // Rows that `upsert` found already stored, with the only columns it may change on them
+    const updatableByExistingRowId = new Map<string, ReadonlySet<string>>();
+    const mayPatch = (rowId: string, column: string): boolean =>
+      updatableByExistingRowId.get(rowId)?.has(column) ?? true;
+    let resetStarted = false;
+
+    const write = async (txAdapter: OrmAdapter): Promise<void> => {
       if (options?.mode === 'reset') {
         const { order } = topologicalSort(schema);
+        resetStarted = true;
         await txAdapter.resetTables([...order].reverse());
       }
 
@@ -387,11 +479,8 @@ export async function executePlan(
         let skipped = 0;
         const samples: Record<string, unknown>[] = [];
 
-        // Partition into upsert groups (keyed by targetColumns) vs insert rows
-        const upsertGroups = new Map<
-          string,
-          { targetColumns: readonly string[]; items: PreparedRowItem[] }
-        >();
+        // Partition into upsert groups (keyed by target and updated columns) vs insert rows
+        const upsertGroups = new Map<string, UpsertGroup>();
         const insertItems: PreparedRowItem[] = [];
 
         for (const item of preparedRows) {
@@ -400,10 +489,12 @@ export async function executePlan(
             item.spec.upsertTargetColumns &&
             item.spec.upsertTargetColumns.length > 0
           ) {
-            const key = item.spec.upsertTargetColumns.join(',');
+            const targetColumns = normalizeColumnPropNames(table, item.spec.upsertTargetColumns);
+            const updateColumns = resolveUpsertUpdateColumns(table, item.spec, targetColumns);
+            const key = `${targetColumns.join(',')}|${updateColumns.join(',')}`;
             let group = upsertGroups.get(key);
             if (!group) {
-              group = { targetColumns: item.spec.upsertTargetColumns, items: [] };
+              group = { targetColumns, updateColumns, items: [] };
               upsertGroups.set(key, group);
             }
             group.items.push(item);
@@ -413,15 +504,10 @@ export async function executePlan(
         }
 
         for (const group of upsertGroups.values()) {
-          const returned = await txAdapter.upsertBatch({
-            tableName: batch.tableName,
-            rows: group.items.map((i) => i.values),
-            targetColumns: group.targetColumns,
+          const materializedItems = await runUpsertGroup(txAdapter, table, group, (item) => {
+            updatableByExistingRowId.set(item.spec.rowId, new Set(group.updateColumns));
           });
-          for (let idx = 0; idx < group.items.length; idx++) {
-            const item = group.items[idx];
-            if (!item) continue;
-            const materialized = returned[idx] ?? item.values;
+          for (const [item, materialized] of materializedItems) {
             materializedByRowId.set(item.spec.rowId, materialized);
             upserted++;
             if (options?.showSamples && samples.length < 3) {
@@ -547,6 +633,7 @@ export async function executePlan(
 
         for (const edge of pendingDeferredFkEdges) {
           if (skippedRowIds.has(edge.rowId)) continue;
+          if (!mayPatch(edge.rowId, edge.fkColumnProp)) continue;
           const table = schema.tables.get(edge.tableName);
           const parentRow = materializedByRowId.get(edge.targetRowId);
           if (!table || !parentRow) continue;
@@ -567,6 +654,7 @@ export async function executePlan(
 
         for (const item of pendingDeferredFkValues) {
           if (skippedRowIds.has(item.rowId)) continue;
+          if (!mayPatch(item.rowId, item.columnProp)) continue;
           let patch = fkPatchByRowId.get(item.rowId);
           if (!patch) {
             patch = {};
@@ -604,8 +692,12 @@ export async function executePlan(
         const patchesByRowId = await resolved.resolveDeferred(materializedByRowId);
         const updatesByTable = new Map<string, UpdateRowPatch[]>();
 
-        for (const [rowId, patchValues] of patchesByRowId) {
+        for (const [rowId, allPatchValues] of patchesByRowId) {
           if (skippedRowIds.has(rowId)) continue;
+          const patchValues = Object.fromEntries(
+            Object.entries(allPatchValues).filter(([column]) => mayPatch(rowId, column)),
+          );
+          if (Object.keys(patchValues).length === 0) continue;
           const spec = expanded.rowsById.get(rowId);
           const materialized = materializedByRowId.get(rowId);
           if (!spec || !materialized) continue;
@@ -628,7 +720,20 @@ export async function executePlan(
           await txAdapter.updateBatch({ tableName, updates });
         }
       }
-    });
+    };
+
+    try {
+      await adapter.runAtomic(write);
+    } catch (err) {
+      if (resetStarted && !adapter.canRollBack) {
+        throw new Error(
+          'Reset failed part-way and this database driver cannot roll back, so tables may be empty or partly seeded. ' +
+            `Fix the cause and run the reset again. Cause: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
   }
 
   const totalRows = tableSummaries.reduce((sum, t) => sum + t.inserted + t.upserted, 0);

@@ -60,6 +60,8 @@ export interface RowPlanNode extends BasePlanNode {
   readonly count: CountSpec;
   readonly overrides?: Readonly<Record<string, unknown>>;
   readonly upsertTargetColumns?: readonly string[];
+  /** Columns the caller passed to `upsert`: the only ones an existing row may have updated. */
+  readonly upsertProvidedColumns?: readonly string[];
   readonly forEachSource?: RowSource;
   readonly autoSynthesized?: boolean;
 }
@@ -70,6 +72,8 @@ export interface UpsertManyPlanNode extends BasePlanNode {
   readonly factory?: FactoryDefinition;
   readonly rows: readonly Readonly<Record<string, unknown>>[];
   readonly upsertTargetColumns: readonly string[];
+  /** Columns the caller passed, per entry in `rows`. */
+  readonly upsertProvidedColumns?: readonly (readonly string[])[];
 }
 
 export interface ConnectPlanNode extends BasePlanNode {
@@ -130,6 +134,7 @@ export interface ExpandedRowSpec {
   readonly overrides: Readonly<Record<string, unknown>>;
   readonly edges: readonly ExpandedRowEdge[];
   readonly upsertTargetColumns?: readonly string[];
+  readonly upsertProvidedColumns?: readonly string[];
 }
 
 export interface ExpandedTableBatch {

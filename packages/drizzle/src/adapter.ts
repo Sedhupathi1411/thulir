@@ -13,6 +13,7 @@ import {
   type ExtractedDrizzleSchema,
   extractDrizzleSchema,
 } from './extract/index.ts';
+import { getDrizzleSessionKind } from './target.ts';
 
 export interface DrizzleDbLimits {
   /** Maximum bound parameters per SQL statement (e.g. 100 for Cloudflare D1, 65535 for Postgres). */
@@ -40,6 +41,7 @@ interface DrizzleLikeDb {
   update(table: Table): DrizzleLikeQuery;
   delete(table: Table): DrizzleLikeQuery;
   select(): DrizzleLikeQuery;
+  run?: (query: unknown) => unknown;
   transaction?: <T>(fn: (tx: DrizzleLikeDb) => Promise<T>) => Promise<T>;
   rollback?: () => never;
 }
@@ -99,45 +101,42 @@ function resolveColumnsByName(
 function buildExcludedUpdateSet(
   dialect: DrizzleDialect,
   table: Table,
-  sampleRow: Record<string, unknown>,
-  targetCols: readonly AnyColumn[],
+  updateColumns: readonly string[],
 ): Record<string, unknown> {
-  const targetSqlNames = new Set(targetCols.map((c) => c.name));
   const tableCols = getTableColumns(table);
   const setObj: Record<string, unknown> = {};
-
-  for (const [propName, col] of Object.entries(tableCols)) {
-    if (targetSqlNames.has(col.name)) continue;
-    if (!(propName in sampleRow)) continue;
+  for (const propName of updateColumns) {
+    const col = tableCols[propName];
+    if (!col) continue;
     setObj[propName] =
       dialect === 'mysql' ? sql.raw(`VALUES(\`${col.name}\`)`) : sql.raw(`excluded."${col.name}"`);
   }
-
   return setObj;
 }
 
-const DRIZZLE_ENTITY_KIND = Symbol.for('drizzle:entityKind');
+/**
+ * In-process SQLite drivers whose `transaction()` only accepts synchronous callbacks. They hold a
+ * single connection, so an explicit BEGIN/COMMIT gives the same guarantee to async code.
+ */
+const SYNC_SESSIONS = new Set(['BetterSQLiteSession', 'SQLiteBunSession']);
 
 /**
- * Drizzle sessions that either do not support interactive SQL transactions
- * (D1, Neon HTTP, pg-proxy) or require strictly synchronous transaction callbacks
- * (Durable Object SQLite `transactionSync`, better-sqlite3).
+ * Drizzle sessions without interactive SQL transactions (D1, Neon HTTP, pg-proxy), or that only
+ * expose a synchronous one we cannot replace with BEGIN (Durable Object SQLite).
  */
 const NON_ASYNC_TX_SESSIONS = new Set([
   'SQLiteD1Session',
   'SQLiteDOSession',
   'NeonHttpSession',
   'PgRemoteSession',
-  'BetterSQLiteSession',
 ]);
 
 function supportsAsyncTransaction(drizzleDb: DrizzleLikeDb | undefined): boolean {
   if (!drizzleDb || typeof drizzleDb.transaction !== 'function') {
     return false;
   }
-  const session = (drizzleDb as { session?: { constructor?: Record<symbol, unknown> } }).session;
-  const sessionKind = session?.constructor?.[DRIZZLE_ENTITY_KIND];
-  if (typeof sessionKind === 'string' && NON_ASYNC_TX_SESSIONS.has(sessionKind)) {
+  const sessionKind = getDrizzleSessionKind(drizzleDb);
+  if (sessionKind && (NON_ASYNC_TX_SESSIONS.has(sessionKind) || SYNC_SESSIONS.has(sessionKind))) {
     return false;
   }
   return true;
@@ -150,7 +149,11 @@ export function createDrizzleAdapterFromExtracted(
   inTransaction = false,
 ): OrmAdapter {
   const drizzleDb = db as DrizzleLikeDb | undefined;
-  const alreadyInTx = inTransaction || typeof drizzleDb?.rollback === 'function';
+  const alreadyInTx =
+    inTransaction ||
+    typeof drizzleDb?.rollback === 'function' ||
+    // The caller opened a transaction on the raw SQLite client
+    (db as { $client?: { inTransaction?: unknown } } | undefined)?.$client?.inTransaction === true;
 
   const getTableOrThrow = (tableName: string): Table => {
     const table = extracted.tablesByName.get(tableName);
@@ -160,8 +163,31 @@ export function createDrizzleAdapterFromExtracted(
     return table;
   };
 
+  const sessionKind = getDrizzleSessionKind(drizzleDb);
+  const usesManualTx = !alreadyInTx && sessionKind !== undefined && SYNC_SESSIONS.has(sessionKind);
+  let canRollBack = alreadyInTx || usesManualTx || supportsAsyncTransaction(drizzleDb);
+
   const adapter: OrmAdapter = {
+    get canRollBack() {
+      return canRollBack;
+    },
+
     async runAtomic<T>(fn: (txAdapter: OrmAdapter) => Promise<T>): Promise<T> {
+      if (usesManualTx && drizzleDb && typeof drizzleDb.run === 'function') {
+        drizzleDb.run(sql`BEGIN IMMEDIATE`);
+        try {
+          const result = await fn(adapter);
+          drizzleDb.run(sql`COMMIT`);
+          return result;
+        } catch (err) {
+          try {
+            drizzleDb.run(sql`ROLLBACK`);
+          } catch {
+            // SQLite already rolled back by itself (e.g. disk full); the original error matters
+          }
+          throw err;
+        }
+      }
       if (
         !drizzleDb ||
         alreadyInTx ||
@@ -182,6 +208,7 @@ export function createDrizzleAdapterFromExtracted(
             err.message,
           )
         ) {
+          canRollBack = false;
           return fn(adapter);
         }
         throw err;
@@ -245,10 +272,8 @@ export function createDrizzleAdapterFromExtracted(
       const results: Record<string, unknown>[] = [];
 
       for (const chunk of chunkRows(options.rows, limits)) {
-        const sample = chunk[0];
-        if (!sample) continue;
         let query = drizzleDb.insert(table).values(chunk);
-        const setObj = buildExcludedUpdateSet(extracted.dialect, table, sample, targetCols);
+        const setObj = buildExcludedUpdateSet(extracted.dialect, table, options.updateColumns);
 
         if (Object.keys(setObj).length === 0) {
           if (typeof query.onConflictDoNothing === 'function') {

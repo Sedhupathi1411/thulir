@@ -158,7 +158,7 @@ describe('Phase 1 tracer bullet — real in-memory SQLite + Drizzle', () => {
     });
     const members = plan.addMany(userFactory, 3, { orgId: acme });
 
-    const seeded = await plan.push({ mode: 'reset' });
+    const seeded = await plan.push({ mode: 'reset', target: 'local' });
 
     expect(seeded.get(seededCountries)).toHaveLength(2);
     expect(seeded.get(proPlan).id).toBeTypeOf('number');
@@ -224,8 +224,8 @@ describe('Phase 1 tracer bullet — real in-memory SQLite + Drizzle', () => {
     expect(preset.name).toBe('local-dev');
 
     // Local vs. Staging fresh DBs: 100% identical including auto-increment IDs
-    await thulir.runScenario(localDb, preset, { mode: 'reset' });
-    await thulir.runScenario(stagingDb, preset, { mode: 'reset' });
+    await thulir.runScenario(localDb, preset, { mode: 'reset', target: 'local' });
+    await thulir.runScenario(stagingDb, preset, { mode: 'reset', target: 'local' });
 
     const localOrgs = await localDb.select().from(organizations);
     const localUsers = await localDb.select().from(users);
@@ -237,7 +237,7 @@ describe('Phase 1 tracer bullet — real in-memory SQLite + Drizzle', () => {
     expect(stagingUsers).toEqual(localUsers);
 
     // Repeated reset on the same DB: all deterministic UUIDs, dates, and user rows remain identical
-    await thulir.runScenario(localDb, preset, { mode: 'reset' });
+    await thulir.runScenario(localDb, preset, { mode: 'reset', target: 'local' });
     const resetOrgs = await localDb.select().from(organizations);
     const resetUsers = await localDb.select().from(users);
     expect(resetUsers).toEqual(localUsers);

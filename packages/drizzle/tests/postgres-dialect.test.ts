@@ -147,7 +147,7 @@ describe('PostgreSQL dialect (pgTable: uuid, serial, pgEnum, jsonb, numeric, tim
         firstName: 'Kavya',
         lastName: 'Menon',
       });
-      const seeded = await plan.push({ mode });
+      const seeded = await plan.push({ mode, target: 'local' });
       return { seeded, pro, acct };
     };
 

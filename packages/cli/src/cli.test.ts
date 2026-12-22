@@ -145,6 +145,7 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
     const blockedCode = await executeRunCommand({
       cwd: EXAMPLE_CWD,
       scenario: 'local-dev',
+      mode: 'reset',
       env: { NODE_ENV: 'production' },
     });
     expect(blockedCode).toBe(1);

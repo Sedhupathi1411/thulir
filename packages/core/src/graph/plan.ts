@@ -1442,6 +1442,7 @@ export function expandPlan(
         overrides: cleanedOverrides,
         edges,
         upsertTargetColumns: node.upsertTargetColumns,
+        upsertProvidedColumns: node.upsertProvidedColumns,
       });
     }
 
@@ -1492,6 +1493,7 @@ export function expandPlan(
         overrides: cleanedOverrides,
         edges,
         upsertTargetColumns: node.upsertTargetColumns,
+        upsertProvidedColumns: node.upsertProvidedColumns?.[i],
       });
     }
 

@@ -67,6 +67,13 @@ export {
   defineFactory,
 } from './factory.ts';
 export {
+  type DatabaseTarget,
+  decideReset,
+  describeTarget,
+  type ResetDecision,
+  type ResetTargets,
+} from './target.ts';
+export {
   type AddManyOptions,
   type ConnectOptions,
   type CreatePlanOptions,

@@ -168,6 +168,42 @@ describe.each(drivers)('real driver: $name', ({ dialect, interactiveTx, open }) 
     expect(rows.every((row) => row.name === 'Edited by QA')).toBe(true);
   });
 
+  it('upsert updates only the columns passed and keeps the primary key', async () => {
+    await thulir.runScenario(driver.db, scenario, { mode: 'reset' });
+    await driver.query("UPDATE orgs SET name = 'Handwritten' WHERE slug = 'acme' RETURNING id");
+    const [before] = await driver.query("SELECT id, name FROM orgs WHERE slug = 'acme'");
+
+    const plan = thulir.createPlan(driver.db);
+    const existing = plan.upsert(orgs, { slug: 'acme' } as never, { on: orgs.slug });
+    const created = plan.upsert(orgs, { slug: 'new-org', name: 'New' }, { on: orgs.slug });
+    const child = plan.add(members, { orgId: existing, email: 'linked@example.com' });
+    const seeded = await plan.push();
+
+    expect(await driver.query("SELECT id, name FROM orgs WHERE slug = 'acme'")).toEqual([before]);
+    expect(seeded.get(existing)).toMatchObject({ id: before?.id, name: 'Handwritten' });
+    expect(seeded.get(child).orgId).toBe(before?.id);
+    expect(seeded.get(created).id).not.toBe(before?.id);
+
+    const rename = thulir.createPlan(driver.db);
+    rename.upsert(orgs, { id: 999, slug: 'acme', name: 'Renamed' }, { on: orgs.slug });
+    await rename.push();
+    expect(await driver.query("SELECT id, name FROM orgs WHERE slug = 'acme'")).toEqual([
+      { id: before?.id, name: 'Renamed' },
+    ]);
+  });
+
+  it('a failed reset leaves the previous data in place', async () => {
+    await thulir.runScenario(driver.db, scenario, { mode: 'reset' });
+    const before = await snapshot();
+
+    const broken = thulir.defineScenario('broken', (plan) => {
+      plan.add(orgs, { slug: 'other' });
+      plan.add(members, { orgId: 424_242, email: 'orphan@example.com' });
+    });
+    await expect(thulir.runScenario(driver.db, broken, { mode: 'reset' })).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+  });
+
   it.runIf(interactiveTx)('withTestPlan rolls everything back', async () => {
     await thulir.runScenario(driver.db, scenario, { mode: 'reset' });
     // A separate seed: the default one would regenerate the emails seeded above
@@ -179,4 +215,36 @@ describe.each(drivers)('real driver: $name', ({ dialect, interactiveTx, open }) 
     expect(await count('orgs')).toBe(1);
     expect(await count('members')).toBe(5);
   });
+});
+
+it('upsert leaves an existing nullable self-reference alone', async () => {
+  const staff = pg.pgTable('staff', {
+    id: pg.serial('id').primaryKey(),
+    code: pg.text('code').notNull().unique(),
+    bossId: pg.integer('boss_id').references((): pg.AnyPgColumn => staff.id),
+    title: pg.text('title').notNull(),
+  });
+  const client = new PGlite();
+  await client.exec(`
+    CREATE TABLE staff (id SERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE, boss_id INT REFERENCES staff(id), title TEXT NOT NULL);
+    INSERT INTO staff (code, boss_id, title) VALUES ('boss', NULL, 'Boss'), ('worker', 1, 'Old title');
+  `);
+  const db = drizzlePglite(client);
+  const plan = createThulir({ schema: { staff } }).createPlan(db);
+  plan.upsert(staff, { code: 'worker', title: 'New title' }, { on: staff.code });
+  const lead = plan.upsert(staff, { code: 'lead', title: 'Lead' }, { on: staff.code });
+  plan.upsert(staff, { code: 'junior', title: 'Junior', bossId: lead }, { on: staff.code });
+  await plan.push();
+
+  const rows = await db.select().from(staff).orderBy(staff.id);
+  const leadId = rows.find((r) => r.code === 'lead')?.id;
+  expect(new Map(rows.map((r) => [r.code, [r.bossId, r.title]]))).toEqual(
+    new Map([
+      ['boss', [null, 'Boss']],
+      ['worker', [1, 'New title']],
+      ['lead', [null, 'Lead']],
+      ['junior', [leadId, 'Junior']],
+    ]),
+  );
+  await client.close();
 });

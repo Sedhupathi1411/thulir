@@ -40,6 +40,7 @@ import {
   getDrizzleTableName,
 } from './extract/index.ts';
 import type { DrizzleColumnRule, DrizzleFactoryLike, DrizzleTableColumn } from './factory.ts';
+import { decideReset, describeTarget, type ResetTargets } from './target.ts';
 
 export type DrizzleTarget<TTable extends Table> = TTable | DrizzleFactoryLike<TTable>;
 
@@ -149,6 +150,8 @@ export interface CreateThulirOptions<TSchema extends DrizzleSchemaInput = Drizzl
   readonly referenceDate?: ReferenceDateInput;
   /** Database query/write chunking limits (e.g. `{ maxParams: 100 }` for Cloudflare D1). */
   readonly dbLimits?: DrizzleDbLimits;
+  /** Databases `mode: 'reset'` may clear without being named, or must never clear. */
+  readonly targets?: ResetTargets;
 }
 
 export const THULIR_INTERNALS = Symbol.for('thulir.internals');
@@ -161,6 +164,7 @@ export interface ThulirInternals {
   readonly datasets?: readonly AnyDataset[];
   readonly referenceDate?: ReferenceDateInput;
   readonly defaultSeed: SeedValue;
+  readonly targets?: ResetTargets;
   readonly tableRefResolver: TableRefResolver;
   buildScenarioGraph<TResult = void, TParams = void>(
     scenario: ScenarioDefinition<DrizzlePlan, TResult, TParams>,
@@ -226,6 +230,13 @@ function normalizeOnColumns(on: AnyColumn | readonly AnyColumn[]): readonly stri
   return Array.isArray(on)
     ? (on as readonly AnyColumn[]).map((c) => c.name)
     : [(on as AnyColumn).name];
+}
+
+/** Columns the caller wrote themselves, before parents or defaults are filled in. */
+function providedColumns(values: object): readonly string[] {
+  return Object.entries(values)
+    .filter(([, value]) => value !== undefined)
+    .map(([key]) => key);
 }
 
 function isAddManyOptions<TTable extends Table>(
@@ -359,6 +370,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
           groupPath: [...groupStack],
           overrides: values as Readonly<Record<string, unknown>>,
           upsertTargetColumns: normalizeOnColumns(upsertOpts.on),
+          upsertProvidedColumns: providedColumns(values),
         });
         return {
           [ROW_REF_SYMBOL]: true,
@@ -382,6 +394,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
           groupPath: [...groupStack],
           rows: rows as readonly Readonly<Record<string, unknown>>[],
           upsertTargetColumns: normalizeOnColumns(upsertOpts.on),
+          upsertProvidedColumns: rows.map((row) => providedColumns(row)),
         });
         return {
           [ROWS_REF_SYMBOL]: true,
@@ -498,6 +511,11 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
             },
             summary: { rootSeed, tables: [], totalRows: 0 },
           };
+        }
+        // withTestPlan always rolls back, so only real writes need a confirmed target
+        if (pushOptions?.mode === 'reset' && !pushOptions.dryRun && !inTransaction && db) {
+          const decision = decideReset(describeTarget(db), pushOptions.target, options.targets);
+          if (!decision.allowed) throw new Error(decision.message);
         }
         const adapter = createDrizzleAdapterFromExtracted(db, extracted, limits, inTransaction);
         return executePlan(graph, extracted.schema, factories, adapter, {
@@ -632,6 +650,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
       datasets: options.datasets,
       referenceDate: options.referenceDate,
       defaultSeed,
+      targets: options.targets,
       tableRefResolver,
       buildScenarioGraph(scenario, seedOverride) {
         const effectiveSeed = seedOverride ?? scenario.seed ?? defaultSeed;

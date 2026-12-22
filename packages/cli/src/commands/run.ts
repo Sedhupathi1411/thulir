@@ -1,4 +1,6 @@
+import { createInterface } from 'node:readline/promises';
 import type { SeedMode, SeedSummary, SeedValue } from '@thulir/core';
+import { decideReset, describeTarget } from '@thulir/drizzle';
 import { loadWorkspace } from '../loader.ts';
 import { checkProductionTarget } from '../prod-guard.ts';
 
@@ -8,6 +10,10 @@ export interface RunCommandOptions {
   readonly seed?: SeedValue;
   readonly dryRun?: boolean;
   readonly allowProd?: boolean;
+  /** The database `reset` is meant to clear. */
+  readonly target?: string;
+  /** Asks for the target interactively. Defaults to a terminal prompt when stdin is a TTY. */
+  readonly confirmTarget?: (address: string) => Promise<string>;
   readonly showSamples?: boolean;
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -32,19 +38,27 @@ export function formatSeedSummary(summary: SeedSummary, label: string): string {
   return lines.join('\n');
 }
 
+async function promptForTarget(address: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await rl.question(`Type "${address}" to clear it, or press Enter to cancel: `);
+  } finally {
+    rl.close();
+  }
+}
+
 export async function executeRunCommand(options: RunCommandOptions): Promise<number> {
-  if (!options.dryRun) {
-    const guard = checkProductionTarget({ env: options.env ?? process.env });
-    if (guard.isProduction && !options.allowProd) {
-      console.error(
-        [
-          'Refusing to run seed against a detected production target:',
-          ...guard.reasons.map((r) => `  - ${r}`),
-          'Re-run with --allow-prod only if you intentionally want to seed this database.',
-        ].join('\n'),
-      );
-      return 1;
-    }
+  if (!options.dryRun && !options.mode) {
+    console.error(
+      [
+        'Missing --mode. Choose how to treat existing data:',
+        '  --mode reset         Clear every table in the schema, then seed',
+        '  --mode skipExisting  Keep existing rows and add missing ones',
+        '  --mode append        Insert without clearing or checking existing rows',
+        'Add --dry-run to preview without writing.',
+      ].join('\n'),
+    );
+    return 1;
   }
 
   const workspace = await loadWorkspace(options.cwd);
@@ -74,12 +88,65 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
     return 1;
   }
 
-  const result = await workspace.thulir.runScenario(workspace.db, scenario, {
-    mode: options.mode ?? 'reset',
-    seed: options.seed,
-    showSamples: options.showSamples,
-  });
+  // Everything below runs after the app has loaded, so values from its .env files are visible
+  const target = describeTarget(workspace.db);
+  const guard = checkProductionTarget({ target, env: options.env ?? process.env });
+  if (guard.isProduction && !options.allowProd) {
+    console.error(
+      [
+        'Refusing to seed what looks like production:',
+        ...guard.reasons.map((r) => `  - ${r}`),
+        'Pass --allow-prod only if you intend to write to this database.',
+      ].join('\n'),
+    );
+    return 1;
+  }
 
-  console.log(formatSeedSummary(result.summary, `Seeded scenario "${scenario.name}"`));
-  return 0;
+  let named = options.target;
+  if (options.mode === 'reset') {
+    const { schema, targets } = workspace.internals;
+    let decision = decideReset(target, named, targets);
+    const tables = Array.from(schema.tables.keys());
+    console.error(
+      `Reset clears all ${tables.length} tables in your schema on "${decision.address}" (${target.kind}): ${tables.join(', ')}`,
+    );
+
+    const confirmTarget =
+      options.confirmTarget ?? (process.stdin.isTTY ? promptForTarget : undefined);
+    if (!decision.allowed && decision.reason === 'unnamed' && confirmTarget) {
+      const answer = (await confirmTarget(decision.address)).trim().toLowerCase();
+      if (answer !== decision.address) {
+        console.error('Cancelled. Nothing was changed.');
+        return 1;
+      }
+      named = answer;
+      decision = decideReset(target, named, targets);
+    }
+    if (!decision.allowed) {
+      console.error(
+        decision.reason === 'unnamed'
+          ? `${decision.message}\nFrom the CLI: --target ${target.kind === 'opaque' ? '<name>' : decision.address}`
+          : decision.message,
+      );
+      return 1;
+    }
+  } else {
+    console.error(`Seeding "${target.address}" (${target.kind}) with --mode ${options.mode}`);
+  }
+
+  try {
+    const result = await workspace.thulir.runScenario(workspace.db, scenario, {
+      mode: options.mode,
+      seed: options.seed,
+      showSamples: options.showSamples,
+      ...(named ? { target: named } : {}),
+    });
+    console.log(formatSeedSummary(result.summary, `Seeded scenario "${scenario.name}"`));
+    return 0;
+  } catch (err) {
+    const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
+    console.error(err instanceof Error ? err.message : String(err));
+    if (cause) console.error(`Cause: ${cause}`);
+    return 1;
+  }
 }

@@ -296,7 +296,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     );
 
     const preset = appScenario.with({ orgs: 3 }, { name: 'staging-small' });
-    const seeded = await thulir.runScenario(db, preset, { mode: 'reset' });
+    const seeded = await thulir.runScenario(db, preset, { mode: 'reset', target: 'local' });
 
     const dbOrgs = await db.select().from(organizations);
     const dbProducts = await db.select().from(products);
@@ -338,7 +338,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
 
     const plan = thulir.createPlan(db, { seed: 'auto-parents' });
     const item = plan.add(orderItems);
-    const seeded = await plan.push({ mode: 'reset' });
+    const seeded = await plan.push({ mode: 'reset', target: 'local' });
 
     expect(seeded.get(item).id).toBeTypeOf('string');
     expect(await db.select().from(plans)).toHaveLength(1);
@@ -505,7 +505,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
       const lead = plan.add(teamMembers, { teamId: coreTeam, name: 'Lead Dev' });
       plan.add(teamMembers, { teamId: coreTeam, name: 'Dev 2' });
 
-      const seeded = await plan.push({ mode: 'reset' });
+      const seeded = await plan.push({ mode: 'reset', target: 'local' });
       return { seeded, ceo, vp, coreTeam, lead };
     };
 
@@ -651,7 +651,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
         }
       });
 
-      await thulir.runScenario(db, scenario, { mode: 'reset' });
+      await thulir.runScenario(db, scenario, { mode: 'reset', target: 'local' });
 
       return {
         orgs: await db.select().from(schema.orgs),
@@ -762,7 +762,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
       // Explicit binding on productId auto-binds companion tenantId from the same product row
       plan.add(productVariants, { productId: plan.pickFrom(pList) });
     });
-    await plan.push({ mode: 'reset' });
+    await plan.push({ mode: 'reset', target: 'local' });
 
     const seededProducts = await db.select().from(tenantProducts);
     const seededVariants = await db.select().from(productVariants);
@@ -777,7 +777,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     const fillScenario = thulir.defineScenario('fill-all', (p) => {
       p.fillRemaining({ count: 3 });
     });
-    await thulir.runScenario(db, fillScenario, { mode: 'reset' });
+    await thulir.runScenario(db, fillScenario, { mode: 'reset', target: 'local' });
 
     const fillTenants = await db.select().from(tenants);
     const fillProducts = await db.select().from(tenantProducts);
@@ -828,7 +828,7 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     const joinScenario = joinThulir.defineScenario('fill-join', (p) => {
       p.fillRemaining({ count: 3 });
     });
-    await joinThulir.runScenario(joinDb, joinScenario, { mode: 'reset' });
+    await joinThulir.runScenario(joinDb, joinScenario, { mode: 'reset', target: 'local' });
 
     const seededEvents = await joinDb.select().from(eventsTbl);
     const seededAttendees = await joinDb.select().from(attendeesTbl);
@@ -870,7 +870,10 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     const nullableFkScenario = nullableFkThulir.defineScenario('fill-nullable-fk', (p) => {
       p.fillRemaining({ count: 3 });
     });
-    await nullableFkThulir.runScenario(nullableFkDb, nullableFkScenario, { mode: 'reset' });
+    await nullableFkThulir.runScenario(nullableFkDb, nullableFkScenario, {
+      mode: 'reset',
+      target: 'local',
+    });
 
     const seededMembers = await nullableFkDb.select().from(membersTbl);
     const seededLogs = await nullableFkDb.select().from(activityTbl);
@@ -922,14 +925,20 @@ describe('Phase 3 — Rich Relational Plans, Circular FKs, skipExisting & Git-Me
     const settingsOnly = uniqueAutoThulir.defineScenario('settings-only', (p) => {
       p.addMany(settingsTbl, 3);
     });
-    await uniqueAutoThulir.runScenario(uniqueAutoDb, settingsOnly, { mode: 'reset' });
+    await uniqueAutoThulir.runScenario(uniqueAutoDb, settingsOnly, {
+      mode: 'reset',
+      target: 'local',
+    });
     expect(await uniqueAutoDb.select().from(settingsTbl)).toHaveLength(3);
     expect(await uniqueAutoDb.select().from(accountsTbl)).toHaveLength(3);
 
     const blocksOnly = uniqueAutoThulir.defineScenario('blocks-only', (p) => {
       p.addMany(blocksTbl, 2);
     });
-    await uniqueAutoThulir.runScenario(uniqueAutoDb, blocksOnly, { mode: 'reset' });
+    await uniqueAutoThulir.runScenario(uniqueAutoDb, blocksOnly, {
+      mode: 'reset',
+      target: 'local',
+    });
     const seededBlocks = await uniqueAutoDb.select().from(blocksTbl);
     expect(seededBlocks).toHaveLength(2);
     expect(seededBlocks.every((b) => b.blockerId !== b.blockedId)).toBe(true);

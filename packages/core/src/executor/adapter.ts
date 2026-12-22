@@ -9,6 +9,8 @@ export interface UpsertBatchOptions {
   readonly tableName: string;
   readonly rows: readonly Record<string, unknown>[];
   readonly targetColumns: readonly string[];
+  /** Columns to update when the row already exists. Everything else keeps its stored value. */
+  readonly updateColumns: readonly string[];
 }
 
 export interface UpdateRowPatch {
@@ -32,6 +34,8 @@ export interface FindExistingOptions {
  * (e.g. @thulir/drizzle, and @thulir/prisma in Phase 2).
  */
 export interface OrmAdapter {
+  /** False when a failed run cannot be rolled back (D1, Neon HTTP, Durable Objects). */
+  readonly canRollBack: boolean;
   /** Executes the seeding workflow inside a transaction or batch when supported. */
   runAtomic<T>(fn: (adapter: OrmAdapter) => Promise<T>): Promise<T>;
   /** Clears tables in reverse topological order. */
