@@ -45,6 +45,9 @@ jobs:
       # Host is resolved by the wsproxy container, not by the runner
       THULIR_NEON_URL: postgres://postgres:postgres@postgres:5432/thulir_neon
       NEON_LOCAL_PROXY: "true"
+      THULIR_SUPABASE_URL: postgres://postgres:postgres@127.0.0.1:55432/thulir_live
+      THULIR_SUPABASE_POOLER_URL: postgres://postgres:postgres@127.0.0.1:56543/thulir_live
+      THULIR_TURSO_URL: http://127.0.0.1:58080
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -54,8 +57,33 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Start Postgres and Neon proxy
+      - name: Start databases
         run: |
           docker compose -f examples/cloudflare-postgres-hyperdrive/docker-compose.yml up -d --wait
           docker compose -f examples/cloudflare-postgres-neon/docker-compose.yml up -d --wait
+          docker compose -f packages/drizzle/tests/docker-compose.yml up -d --wait
       - run: pnpm test
+
+  # The oldest supported Drizzle and the next major. The other jobs use the version in the lockfile.
+  drizzle:
+    name: Drizzle ${{ matrix.drizzle }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        drizzle: ["0.36.4", "0.45.4", "1.0.0-rc.6"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Use this Drizzle version everywhere
+        run: |
+          printf '\noverrides:\n  drizzle-orm: "%s"\n' "$DRIZZLE" >> pnpm-workspace.yaml
+        env:
+          DRIZZLE: ${{ matrix.drizzle }}
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm exec vitest run packages/core packages/drizzle packages/cli/src/run-safety.test.ts

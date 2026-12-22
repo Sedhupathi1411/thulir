@@ -111,8 +111,6 @@ Apply your D1 migrations and run the seed script:
 npx wrangler d1 migrations apply DB --local
 
 # Seed local D1 (Node 22.18+)
-# On Node 22.6–22.17, add --experimental-strip-types
-# On Node 20, run with: npx tsx scripts/seed.ts
 node scripts/seed.ts
 ```
 
@@ -185,8 +183,7 @@ npx wrangler d1 migrations apply DB --remote --env staging
 # Seed local D1 (no argument)
 node scripts/seed.ts
 
-# Seed the staging environment (Node 22.18+)
-# On Node 22.6–22.17, add --experimental-strip-types
+# Seed the staging environment
 node scripts/seed.ts staging
 ```
 

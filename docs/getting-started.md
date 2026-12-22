@@ -2,7 +2,7 @@
 
 Get your first seed running in under 2 minutes — no factory files needed to start.
 
-This guide works for any URL- or file-based Drizzle database — **Neon, Supabase, Turso, Postgres, SQLite, or MySQL** — whether you're building with Next.js, Hono, SvelteKit, Astro, or plain Node.js, Bun, or Deno.
+This guide works for any URL- or file-based Drizzle database — **Neon, Supabase, Turso, Postgres, or SQLite** — whether you're building with Next.js, Hono, SvelteKit, Astro, or plain Node.js, Bun, or Deno.
 
 ---
 
@@ -54,7 +54,7 @@ deno add -D npm:thulir
 
 :::
 
-Requires Node.js >= 20 (or Bun / Deno / Cloudflare Workers) and `drizzle-orm >= 0.30.0`.
+Requires Node.js 22.18 or newer (or Bun / Deno / Cloudflare Workers) and `drizzle-orm` 0.36.4 or newer. The Drizzle 1.0 release candidate also works. MySQL is not supported yet.
 
 ::: tip Preview your schema before writing any seed code
 Right after installing, you can run `npx thulir inspect` (or `npx thulir inspect --schema ./src/db/schema.ts`) to see how Thulir maps every column from your `drizzle.config.ts` — before creating `src/seed.ts`.

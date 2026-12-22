@@ -24,7 +24,7 @@ features:
   - title: Safe for staging & tests
     details: Re-seed staging without overwriting manual edits, and roll back seeded rows automatically after every test.
   - title: Works everywhere Drizzle does
-    details: Supports Postgres, SQLite, MySQL, Cloudflare D1, and Durable Object SQLite — with no Node-only core dependencies.
+    details: Supports Postgres, SQLite, Turso, Cloudflare D1, and Durable Object SQLite — with no Node-only core dependencies.
 ---
 
 <div style="max-width: 720px; margin: 2.5rem auto 0;">

@@ -4,7 +4,7 @@
 
 Thulir lets you write one relational data story for local development, staging databases, and isolated integration tests — with **zero seed lockfiles**, **zero boilerplate factories for simple tables**, and a **zero-Node-API core** that runs identically in Node.js, Bun, Deno, and Cloudflare Workers (`workerd`).
 
-> **v1 ORM support:** Drizzle ORM (`postgresql`, `sqlite`, `mysql`, Cloudflare D1, Durable Object SQLite, Hyperdrive `postgres.js`, Neon Serverless).
+> **v1 ORM support:** Drizzle ORM on Postgres (including Neon, Supabase and Hyperdrive) and SQLite (including Turso, Cloudflare D1 and Durable Objects).
 
 ---
 

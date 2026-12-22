@@ -222,8 +222,14 @@ it('blocks suspended users from creating tasks', () =>
 - **Auto-created parents**: If you add a child row without adding its required parent (such as `users` without `organizations`), Thulir creates the minimal parent chain automatically — using any [factory defaults](./customizing-data.md) you've registered.
 - **Typed row handles**: Call `seeded.get(ref)` after `await plan.push()` to read the inserted row (including generated IDs and columns). You can also pass factory traits like `plan.add(userFactory.traits.suspended)` — see [Factories, Matchers & Datasets](./customizing-data.md).
 
-::: tip Transactional drivers for `withTestPlan`
-`withTestPlan` relies on database transaction rollback, so it requires a Drizzle driver that supports interactive transactions (such as `postgres.js`, `pg`, `drizzle-orm/neon-serverless`, or local SQLite). Stateless HTTP drivers like `drizzle-orm/neon-http` work seamlessly with `thulir.runScenario()` and `plan.push()`, but do not support interactive rollbacks.
+- **Its own seed**: Without a `seed`, `withTestPlan` uses one derived from your project seed, so test rows do not clash with rows your scenarios already inserted.
+
+::: tip Which drivers work with `withTestPlan`
+It needs transactions that can be rolled back: `postgres.js`, `pg`, `drizzle-orm/neon-serverless`, PGlite, libSQL/Turso, `better-sqlite3` and `bun:sqlite`.
+
+Cloudflare D1, Durable Objects and `drizzle-orm/neon-http` have no such transactions, so `withTestPlan` refuses to run on them. Use a local SQLite or PGlite database for these tests instead.
+
+`better-sqlite3` and `bun:sqlite` have a single connection, so tests that share one cannot overlap (`test.concurrent`).
 :::
 
 ---
