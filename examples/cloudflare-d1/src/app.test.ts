@@ -84,7 +84,7 @@ describe('examples/cloudflare-d1 (real drizzle-orm/d1 + D1 100-param & non-tx gu
     const { d1, getMaxObservedParams } = createLocalD1Harness();
     const db = drizzle(d1, { schema });
 
-    const seeded = await runScenario(db, localDevScenario, { mode: 'reset' });
+    const seeded = await runScenario(db, localDevScenario, { mode: 'reset', target: 'local' });
     expect(seeded.summary.totalRows).toBe(46);
     expect(getMaxObservedParams()).toBeGreaterThan(0);
     expect(getMaxObservedParams()).toBeLessThanOrEqual(100);
@@ -106,10 +106,17 @@ describe('examples/cloudflare-d1 (real drizzle-orm/d1 + D1 100-param & non-tx gu
     const { tasks } = (await tasksRes.json()) as { tasks: unknown[] };
     expect(tasks).toHaveLength(3);
 
+    // Without SEED_TARGET (any deployed environment) the seed route does not exist
+    const blocked = await worker.fetch(
+      new Request('http://localhost/admin/seed?mode=reset', { method: 'POST' }),
+      { DB: d1 },
+    );
+    expect(blocked.status).toBe(404);
+
     // Re-running with skipExisting via the Worker endpoint preserves existing rows idempotently
     const skipRes = await worker.fetch(
       new Request('http://localhost/admin/seed?mode=skipExisting', { method: 'POST' }),
-      { DB: d1 },
+      { DB: d1, SEED_TARGET: 'local' },
     );
     expect(skipRes.status).toBe(200);
     const { summary } = (await skipRes.json()) as {

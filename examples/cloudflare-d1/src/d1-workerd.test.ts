@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import * as schema from './db/schema.ts';
-import { runScenario } from './seed/index.ts';
+import { defineScenario, runScenario } from './seed/index.ts';
 import { localDevScenario } from './seed/scenario.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -29,7 +29,7 @@ afterAll(async () => {
 
 it('seeds a real local D1 database running in workerd', async () => {
   const db = drizzle(proxy.env.DB, { schema });
-  const first = await runScenario(db, localDevScenario, { mode: 'reset' });
+  const first = await runScenario(db, localDevScenario, { mode: 'reset', target: 'local' });
   expect(first.summary.totalRows).toBe(46);
   const users = await db.select().from(schema.users);
 
@@ -39,4 +39,14 @@ it('seeds a real local D1 database running in workerd', async () => {
     skipped: 13,
   });
   expect(await db.select().from(schema.users)).toEqual(users);
+}, 30_000);
+
+it('says so when a reset fails on D1, which cannot roll back', async () => {
+  const db = drizzle(proxy.env.DB, { schema });
+  const broken = defineScenario('broken', (plan) => {
+    plan.add(schema.tasks, { orgId: 'missing-org', assigneeId: 'missing-user' });
+  });
+  await expect(runScenario(db, broken, { mode: 'reset', target: 'local' })).rejects.toThrow(
+    /cannot roll back/,
+  );
 }, 30_000);

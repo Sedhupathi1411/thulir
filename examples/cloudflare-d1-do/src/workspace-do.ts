@@ -4,6 +4,8 @@ import { createWorkspaceService } from './workspace-service.ts';
 
 export interface Env {
   DB: D1Database;
+  /** Set only where seeding is allowed, e.g. `wrangler dev --var SEED_TARGET:local`. */
+  SEED_TARGET?: string;
   WORKSPACE_DO: DurableObjectNamespace<WorkspaceDO>;
 }
 
@@ -18,7 +20,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     });
   }
 
-  async seedWorkspace(orgSlug: string, mode: SeedMode = 'reset') {
+  async seedWorkspace(orgSlug: string, mode: SeedMode = 'skipExisting') {
     return this.service.seedWorkspace(orgSlug, mode);
   }
 

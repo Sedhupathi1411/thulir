@@ -1,5 +1,6 @@
 import type { NeonQueryFunction } from '@neondatabase/serverless';
 import { drizzle as drizzleNeonHttp } from 'drizzle-orm/neon-http';
+import { describeTarget } from 'thulir/drizzle';
 import { describe, expect, it } from 'vitest';
 import { createNeonHttpDb, createNeonPoolDb } from './db/index.ts';
 import * as schema from './db/schema.ts';
@@ -96,7 +97,7 @@ describe('examples/cloudflare-postgres-neon', () => {
     const report = inspect();
     expect(report.lowConfidenceCount).toBe(0);
 
-    const first = await runScenario(db, localDevScenario, { mode: 'reset' });
+    const first = await runScenario(db, localDevScenario, { mode: 'reset', target: 'local' });
     expect(first.summary.totalRows).toBe(12); // 3 workspaces + 9 projects
 
     const second = await runScenario(db, localDevScenario, { mode: 'skipExisting' });
@@ -112,13 +113,18 @@ describe('examples/cloudflare-postgres-neon', () => {
       if (!useLocalProxy) {
         // Real cloud Neon supports both HTTP (/sql) and WebSocket Pool
         const httpDb = createNeonHttpDb(liveNeonUrl as string, false);
-        const httpSeeded = await runScenario(httpDb, localDevScenario, { mode: 'reset' });
+        const httpSeeded = await runScenario(httpDb, localDevScenario, {
+          mode: 'reset',
+          target: 'thulir-neon-test',
+        });
         expect(httpSeeded.summary.totalRows).toBe(12);
       }
 
       const { db: poolDb, close } = createNeonPoolDb(liveNeonUrl as string, useLocalProxy);
       try {
-        const seeded = await runScenario(poolDb, localDevScenario, { mode: 'reset' });
+        // THULIR_NEON_URL exists only for this suite, so whatever it points at may be cleared
+        const target = describeTarget(poolDb).address;
+        const seeded = await runScenario(poolDb, localDevScenario, { mode: 'reset', target });
         expect(seeded.summary.totalRows).toBe(12);
 
         const skipped = await runScenario(poolDb, localDevScenario, { mode: 'skipExisting' });

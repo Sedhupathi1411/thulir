@@ -14,24 +14,30 @@ Executes a named scenario against your configured database.
 # Preview planned row counts and sample data without writing to the database
 npx thulir run local-dev --dry-run --show-samples
 
-# Clear tables and seed local-dev (default mode: reset)
-npx thulir run local-dev
+# Clear every table in the schema, then seed local-dev
+npx thulir run local-dev --mode reset
+
+# Reset a remote staging database by naming it
+npx thulir run staging --mode reset --target ep-staging-123.neon.tech/app
 
 # Seed staging idempotently without overwriting existing edits
 npx thulir run staging --mode skipExisting
 
 # Override root seed and print sample rows per table
-npx thulir run local-dev --seed v2 --show-samples
+npx thulir run local-dev --mode reset --seed v2 --show-samples
 ```
 
 Options:
 
-- `--mode <mode>` — `reset` (default) | `skipExisting` | `append`
+- `--mode <mode>` — `reset` | `skipExisting` | `append`. Required unless you pass `--dry-run`
+- `--target <address>` — The database `reset` may clear (see [below](#which-database-will-this-clear))
 - `--seed <value>` — Override the scenario's root seed
 - `--dry-run` — Expand and resolve in memory without writing to the database (no live DB needed)
 - `--show-samples` — Print up to 3 sample rows per table
-- `--allow-prod` — Explicitly bypass the production target safety guard
+- `--allow-prod` — Write even if the target looks like production
 - `--cwd <path>` — Project directory (defaults to `process.cwd()`)
+
+Unknown flags and invalid values are errors, never ignored.
 
 ---
 
@@ -111,11 +117,50 @@ The CLI registers lightweight Node ESM hooks so modern TypeScript projects load 
 
 ---
 
-## Production Safety Guard
+## Which Database Will This Clear?
 
-Before `thulir run` touches a database, `checkProductionTarget` inspects:
+`--mode reset` clears **every table in your schema**, not only the ones the scenario uses. Before doing so, the CLI prints the database and the tables, then decides:
 
-- Environment variables: `NODE_ENV`, `APP_ENV`, `ENVIRONMENT`, `VERCEL_ENV`, `RAILWAY_ENVIRONMENT`, `CF_PAGES_BRANCH` (`main`/`master`/`prod`).
-- Connection URLs: `DATABASE_URL`, `POSTGRES_URL`, `MYSQL_URL`, `TURSO_DATABASE_URL`, `LIBSQL_URL`, `DB_URL` — flagging `prod`/`production`/`live`/`prd` tokens and unqualified managed cloud hosts (`.rds.amazonaws.com`, `.neon.tech`, `.supabase.co`, `.planetscale.com`, `.turso.io`, etc.) while allowing `localhost`, `127.0.0.1`, `:memory:`, and explicitly tagged `dev`/`staging`/`test`/`preview` URLs.
+| Database                                              | What `reset` does                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Local (loopback host, SQLite file, in-memory, PGlite) | Runs                                                                                       |
+| Remote, listed in `targets.resettable`                | Runs                                                                                       |
+| Remote, not listed                                    | Asks you to type its address. Without a terminal (CI), requires `--target <host/database>` |
+| `--target` does not match the connected database      | Refuses                                                                                    |
+| Listed in `targets.protected`                         | Always refuses. No flag overrides it                                                       |
 
-If production is detected, `thulir run` refuses with exit code `1` unless `--allow-prod` is explicitly passed.
+List your staging databases once so nobody gets used to bypassing the check:
+
+```ts
+export const thulir = createThulir({
+  schema,
+  targets: {
+    // A host alone covers every database on it
+    resettable: ['ep-staging-123.eu-central-1.aws.neon.tech/app'],
+    protected: ['ep-prod-456.eu-central-1.aws.neon.tech'],
+  },
+});
+```
+
+The same rules apply when you call `thulir.runScenario(db, scenario, { mode: 'reset' })` or `plan.push({ mode: 'reset' })` yourself. Pass `target` there instead of `--target`. `withTestPlan` is exempt because it always rolls back.
+
+### Drivers that hide their address
+
+Cloudflare D1, Durable Objects, Neon HTTP, remote Turso and the proxy drivers do not reveal which database they are connected to. Thulir cannot verify these, so you must say which one it is, for example `target: 'local'` or `target: 'my-app-staging'`. That name is checked against `targets.protected`.
+
+::: warning What this cannot detect
+
+- An SSH tunnel or local proxy to a remote database looks local.
+- A Turso embedded replica (`file:` URL with `syncUrl`) looks local, but its writes go to the remote primary.
+
+Do not use `reset` through these unless you are sure where they lead.
+:::
+
+### Signs of production
+
+In every mode, `thulir run` refuses unless you pass `--allow-prod` when:
+
+- `NODE_ENV`, `APP_ENV`, `ENVIRONMENT`, `VERCEL_ENV` or `RAILWAY_ENVIRONMENT` is a production value, or `CF_PAGES_BRANCH` is `main`/`master`.
+- The connected host or database name contains `prod`, `production`, `live` or `prd`. For drivers that hide their address, `DATABASE_URL` and similar variables are checked instead.
+
+This runs after your app has loaded, so values from your `.env` files count.

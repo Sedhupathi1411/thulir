@@ -12,11 +12,13 @@ export function createWorkspaceService(storage: DurableObjectStorage) {
       storage.sql.exec(doSchema.DO_SCHEMA_DDL);
     },
 
-    async seedWorkspace(orgSlug: string, mode: SeedMode = 'reset') {
+    async seedWorkspace(orgSlug: string, mode: SeedMode = 'skipExisting') {
       // Root seed includes `orgSlug` so every tenant DO gets isolated deterministic data
       const result = await doThulir.runScenario(db, workspaceScenario, {
         seed: `workspace:${orgSlug}`,
         mode,
+        // Each Durable Object is its own database, so name the one this call is for
+        target: `workspace:${orgSlug}`,
       });
       return result.summary;
     },

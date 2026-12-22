@@ -8,7 +8,7 @@ You describe your seed data using a `plan` builder. Nothing touches the database
 
 Pass any Drizzle table to `plan.add` or `plan.addMany`. Both return handles you can pass directly into foreign key columns — no hardcoded IDs needed.
 
-For fixed lookup tables like `plans` or `countries`, use `plan.upsert` or `plan.upsertMany` so rows are inserted once and updated in place on re-runs.
+For fixed lookup tables like `plans` or `countries`, use `plan.upsert` or `plan.upsertMany` so rows are inserted once and updated in place on re-runs. On an existing row, only the columns you pass are updated: the primary key and everything else keep their stored values.
 
 ```ts
 // src/seed.ts

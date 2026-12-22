@@ -12,6 +12,8 @@ export const thulir = createThulir({
   matchers: [{ match: 'createdAt', generate: ({ faker }) => faker.date.past({ years: 1 }) }],
   // Optional: only needed for tables with custom business logic or traits
   factories: './factories',
+  // `db` is an in-memory database behind sqlite-proxy, which cannot report its address
+  targets: { resettable: ['sqlite-proxy'] },
   dbLimits: {
     // Example: configure for Cloudflare D1's 100-parameter statement limit
     maxParams: 100,

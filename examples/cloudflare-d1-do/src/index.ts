@@ -22,8 +22,11 @@ app.get('/orgs/:slug/boards', async (c) => {
 });
 
 app.post('/admin/seed', async (c) => {
+  // The route clears data and has no login, so it stays off unless this environment opts in
+  const target = c.env.SEED_TARGET;
+  if (!target) return c.notFound();
   const db = drizzle(c.env.DB, { schema: d1Schema });
-  const d1Result = await d1Thulir.runScenario(db, d1Scenario, { mode: 'reset' });
+  const d1Result = await d1Thulir.runScenario(db, d1Scenario, { mode: 'reset', target });
   const orgs = await db.select().from(d1Schema.organizations);
 
   const doSummaries: Record<string, unknown> = {};

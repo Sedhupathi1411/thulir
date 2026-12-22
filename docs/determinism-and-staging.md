@@ -68,6 +68,10 @@ Rotate generated values intentionally at any granularity without touching other 
 | `'skipExisting'` | Inserts with `ON CONFLICT DO NOTHING`, hydrates skipped rows via `adapter.findExisting`, and links child FKs to the hydrated DB rows without overwriting existing edits | Long-lived staging / shared QA databases |
 | `'append'`       | Inserts new rows without clearing existing data                                                                                                                         | Additive load generation                 |
 
+`'reset'` clears every table in the schema and checks which database it is about to clear first — see [Which Database Will This Clear?](./cli.md#which-database-will-this-clear).
+
+If a reset fails, Postgres, libSQL, `better-sqlite3` and `bun:sqlite` roll back to the previous data. D1, Durable Objects and Neon HTTP have no interactive transactions, so a failed reset there can leave tables empty or partly seeded. Thulir's error says so; fix the cause and run it again.
+
 ### How `skipExisting` Hydration Works
 
 When a row already exists in staging (even if someone manually edited its `name` or created it with a custom UUID PK!), `skipExisting` looks it up in priority order:

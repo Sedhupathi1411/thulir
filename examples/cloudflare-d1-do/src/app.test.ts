@@ -111,7 +111,10 @@ describe('examples/cloudflare-d1-do (real drizzle-orm/d1 + real drizzle-orm/dura
     const d1 = createLocalD1();
     const d1Db = drizzleD1(d1, { schema: d1Schema });
 
-    const d1Seeded = await d1Thulir.runScenario(d1Db, d1Scenario, { mode: 'reset' });
+    const d1Seeded = await d1Thulir.runScenario(d1Db, d1Scenario, {
+      mode: 'reset',
+      target: 'local',
+    });
     expect(d1Seeded.summary.totalRows).toBe(6);
 
     const orgs = await d1Db.select().from(d1Schema.organizations);

@@ -96,7 +96,8 @@ const { env, dispose } = await getPlatformProxy<{ DB: D1Database }>({
 
 try {
   const db = drizzle(env.DB, { schema });
-  const result = await thulir.runScenario(db, localDev, { mode: 'reset' });
+  // D1 does not reveal which database it is, so `reset` needs you to say it
+  const result = await thulir.runScenario(db, localDev, { mode: 'reset', target: 'local' });
   console.log(`Seeded D1 (${result.summary.totalRows} rows).`);
 } finally {
   await dispose();
@@ -170,7 +171,7 @@ try {
   const db = drizzle(env.DB, { schema });
   // Preserve manual edits on staging; reset cleanly on local/dev
   const mode = envName === 'staging' ? 'skipExisting' : 'reset';
-  const result = await thulir.runScenario(db, localDev, { mode });
+  const result = await thulir.runScenario(db, localDev, { mode, target: envName ?? 'local' });
   console.log(`Seeded ${envName ?? 'local'} D1 (${result.summary.totalRows} rows, mode: ${mode}).`);
 } finally {
   await dispose();
@@ -217,10 +218,11 @@ export class TenantDO extends DurableObject<Env> {
     });
   }
 
-  async seedTenant(tenantSlug: string, mode: 'reset' | 'skipExisting' = 'reset') {
+  async seedTenant(tenantSlug: string, mode: 'reset' | 'skipExisting' = 'skipExisting') {
     const result = await tenantThulir.runScenario(this.db, tenantScenario, {
       seed: `tenant:${tenantSlug}`,
       mode,
+      target: `tenant:${tenantSlug}`,
     });
     return result.summary;
   }
@@ -228,7 +230,7 @@ export class TenantDO extends DurableObject<Env> {
 ```
 
 ::: details Seeding from inside a Worker route (preview / admin endpoints)
-Because Thulir's core has no Node.js dependencies, you can also run scenarios directly inside a Worker — for example, in a protected preview or dev admin endpoint:
+Because Thulir's core has no Node.js dependencies, you can also run scenarios directly inside a Worker — for example, in a preview or dev endpoint. The route can clear data, so keep it off unless an environment opts in (`wrangler dev --var SEED_TARGET:local`), and add authentication before exposing it:
 
 ```ts
 // src/index.ts
@@ -237,13 +239,14 @@ import { Hono } from 'hono';
 import * as schema from './db/schema';
 import { localDev, thulir } from './seed';
 
-const app = new Hono<{ Bindings: { DB: D1Database } }>();
+const app = new Hono<{ Bindings: { DB: D1Database; SEED_TARGET?: string } }>();
 
 app.post('/admin/seed', async (c) => {
+  const target = c.env.SEED_TARGET;
+  if (!target) return c.notFound();
   const db = drizzle(c.env.DB, { schema });
-  // Use `skipExisting` on preview/staging DBs to preserve manual edits
-  const mode = c.req.query('mode') === 'skipExisting' ? 'skipExisting' : 'reset';
-  const result = await thulir.runScenario(db, localDev, { mode });
+  const mode = c.req.query('mode') === 'reset' ? 'reset' : 'skipExisting';
+  const result = await thulir.runScenario(db, localDev, { mode, target });
   return c.json({ summary: result.summary });
 });
 
@@ -252,7 +255,7 @@ export default app;
 :::
 
 ::: details How Thulir handles D1 & Durable Object transactions
-Cloudflare D1 rejects SQL `BEGIN TRANSACTION` statements, and Durable Object SQLite's `transactionSync()` does not accept `async` callbacks. Thulir detects both Drizzle drivers automatically and executes batches sequentially with `dbLimits.maxParams` chunking.
+Cloudflare D1 rejects SQL `BEGIN TRANSACTION` statements, and Durable Object SQLite's `transactionSync()` does not accept `async` callbacks. Thulir detects both Drizzle drivers automatically and executes batches sequentially with `dbLimits.maxParams` chunking. This means a failed `reset` cannot be rolled back on these drivers.
 :::
 
 ---

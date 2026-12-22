@@ -11,7 +11,11 @@ const { env, dispose } = await getPlatformProxy<{ DB: D1Database }>({
 
 try {
   const db = drizzle(env.DB, { schema });
-  const result = await runScenario(db, localDevScenario, { mode: 'reset' });
+  const result = await runScenario(db, localDevScenario, {
+    mode: 'reset',
+    // D1 hides which database it is, so say it: only this local one may be cleared here
+    target: 'local',
+  });
   console.log(
     `Seeded D1 (${result.summary.totalRows} rows across ${result.summary.tables.length} tables).`,
   );

@@ -7,7 +7,7 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down -v",
     "dev": "wrangler dev",
-    "seed:local": "DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/thulir_hyperdrive thulir run local-dev",
+    "seed:local": "DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/thulir_hyperdrive thulir run local-dev --mode reset",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
