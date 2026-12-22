@@ -107,7 +107,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 
 ## Known limits
 
-- **Made for thousands of rows, not millions.** All rows are built in memory, at about 3,000 per second.
+- **Made for thousands of rows, not millions.** All rows are built in memory, at roughly 500 to 3,000 per second depending on the schema.
 - **Constraints must be in your Drizzle schema.** Thulir cannot see triggers, or constraints that exist only in the database.
 - **A few constraints need your help**, such as a CHECK that looks inside JSON. The database rejects those rows until you set the column in a factory.
 - **Values are plausible, not meaningful.** Columns that only make sense in your domain get placeholder text. `npx thulir inspect --low-only` lists them.
@@ -121,6 +121,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 - [Factories, Matchers & Datasets](./docs/customizing-data.md)
 - [Shared Staging Databases](./docs/staging.md)
 - [CLI Reference](./docs/cli.md)
+- [Compared with drizzle-seed and your own script](./docs/comparison.md)
 - [Cloudflare D1 & Durable Objects](./docs/cloudflare-d1.md)
 - [How it stays deterministic](./docs/determinism-and-staging.md) and [how values are generated](./docs/data-engine.md)
 

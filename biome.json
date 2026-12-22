@@ -7,7 +7,8 @@
       "!**/node_modules",
       "!**/.turbo",
       "!**/.vitepress/cache",
-      "!docs/index.md"
+      "!docs/index.md",
+      "!packages/thulir/README.md"
     ]
   },
   "formatter": {

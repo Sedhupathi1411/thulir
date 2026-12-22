@@ -54,6 +54,7 @@ export default defineConfig({
           { text: 'Shared Staging Databases', link: '/staging' },
           { text: 'CLI Reference', link: '/cli' },
           { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
+          { text: 'Compared with drizzle-seed', link: '/comparison' },
         ],
       },
       {
