@@ -37,6 +37,8 @@ import {
 import { pickStable } from '../seed/stable-pick.ts';
 import { type DatasetEntry, indexDatasetRecords } from './dataset-index.ts';
 import { generateSqlFallback } from './heuristics/fallback.ts';
+import { CREATION_DATE_KEYS } from './heuristics/temporal.ts';
+import { coerceToDate, normalizedColumnKey } from './heuristics/utils.ts';
 import { type InferredColumnRule, resolveBuiltinRule } from './infer.ts';
 import { createUniqueTracker, serializeUniqueValue, type UniqueTracker } from './unique.ts';
 
@@ -348,6 +350,7 @@ class GraphResolutionEngine {
   private readonly loadedDatasets = new Map<string, readonly DatasetEntry[]>();
   private readonly idleFakers: ReusableFaker[] = [];
   private readonly builtinRules = new Map<ColumnMeta, InferredColumnRule>();
+  private readonly creationColumns = new Map<TableMeta, ColumnMeta | null>();
   private readonly pickedDatasetRecords = new Map<string, Record<string, unknown>>();
   private readonly rowRules = new Map<TableMeta, RowRules>();
   private readonly rowProxies = new Map<string, Record<string, unknown>>();
@@ -1004,18 +1007,58 @@ class GraphResolutionEngine {
       tableSalt: rowSpec.factory?.seed,
     });
 
+    const value = this.withFaker(seed, (faker) =>
+      builtin.generate({
+        faker,
+        now: new Date(this.now.getTime()),
+        row: this.getRowProxy(rowSpec.rowId),
+        table,
+        column,
+        attempt,
+      }),
+    );
+    const parentCreated = builtin.moveAfter && this.latestParentCreation(rowSpec);
     return {
-      value: this.withFaker(seed, (faker) =>
-        builtin.generate({
-          faker,
-          now: new Date(this.now.getTime()),
-          row: this.getRowProxy(rowSpec.rowId),
-          table,
-          column,
-          attempt,
-        }),
-      ),
+      value: parentCreated ? builtin.moveAfter?.(value, parentCreated, this.now) : value,
     };
+  }
+
+  /** A row cannot be older than the rows it belongs to. */
+  private latestParentCreation(rowSpec: ExpandedRowSpec): Date | undefined {
+    let latest: Date | undefined;
+    for (const { targetRowId, targetTable } of rowSpec.edges) {
+      if (targetRowId === rowSpec.rowId) continue;
+      const column = this.getCreationColumn(this.getTableOrThrow(targetTable));
+      if (!column) continue;
+      // The parent's date may itself be derived from this row
+      if (this.cellStates.get(`${targetRowId}::${column.propertyName}`) === 'RESOLVING') continue;
+      let value: unknown;
+      try {
+        value = this.readCellSync(targetRowId, column);
+      } catch (err) {
+        if (err instanceof CellCycleError) continue;
+        throw err;
+      }
+      const created = coerceToDate(value, new Date(0));
+      if (!latest || created > latest) latest = created;
+    }
+    return latest;
+  }
+
+  private getCreationColumn(table: TableMeta): ColumnMeta | undefined {
+    let column = this.creationColumns.get(table);
+    if (column === undefined) {
+      column =
+        CREATION_DATE_KEYS.map((key) =>
+          table.columns.find(
+            (c) =>
+              normalizedColumnKey(c) === key &&
+              ['datetime', 'date', 'string'].includes(c.dataType.kind),
+          ),
+        ).find((c) => c !== undefined) ?? null;
+      this.creationColumns.set(table, column);
+    }
+    return column ?? undefined;
   }
 
   private finalizeCell(

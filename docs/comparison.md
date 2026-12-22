@@ -32,4 +32,6 @@ We asked both tools for 10 rows in every table, with no configuration, on 21 sch
 
 **Read this with care.** We used these same schemas to find and fix problems in Thulir, so its number is better than you should expect on a schema it has never seen. Both tools accept rules for columns they get wrong; this only measures how far you get without any.
 
+**Filled does not mean realistic.** The table counts rows the database accepts. We did not compare how believable the data of the two tools is.
+
 drizzle-seed most often stopped at a column type it does not support, such as `vector` or `tsvector`, or at a unique key or CHECK constraint. Three runs did not finish within 60 seconds. (December 2026, Drizzle ORM 0.45.4, in-memory databases.)

@@ -17,6 +17,8 @@ import {
 } from '../seed/hash.ts';
 import { type CountSpec, createPrng, resolveCount } from '../seed/prng.ts';
 import { createStableKey, pickStable, type StableKey } from '../seed/stable-pick.ts';
+import { linkRows, type PendingLink } from './link-rows.ts';
+import { countDeclaredRows } from './row-counts.ts';
 import {
   type ConnectPlanNode,
   type ExpandedPlan,
@@ -642,7 +644,8 @@ export function synthesizeAutoParents(
             if (leadCol) {
               fillOverrides[leadCol.propertyName] = {
                 [PICK_FROM_SYMBOL]: true,
-                source: parentRefs.length === 1 ? parentRefs[0] : [...parentRefs],
+                source: { [ROWS_REF_SYMBOL]: true, id: '', tableName: cfk.targetTable },
+                auto: true,
               };
               for (const c of cfkCols) boundCols.add(c.propertyName);
             }
@@ -675,7 +678,12 @@ export function synthesizeAutoParents(
               compositeUniqueOrPkCols.has(col.propertyName);
             fillOverrides[col.propertyName] = {
               [PICK_FROM_SYMBOL]: true,
-              source: parentRefs.length === 1 ? parentRefs[0] : [...parentRefs],
+              source: {
+                [ROWS_REF_SYMBOL]: true,
+                id: '',
+                tableName: col.foreignKey.targetTable,
+              },
+              auto: true,
               ...(col.unique || inCompositeUnique ? { distinct: true } : {}),
             };
             boundCols.add(col.propertyName);
@@ -686,7 +694,18 @@ export function synthesizeAutoParents(
         const joinPair = table ? findJoinTableFkPair(table, availableRefsByTable) : undefined;
 
         if (table && joinPair) {
-          const { leftCol, rightCol, leftTarget, rightTarget } = joinPair;
+          // Start from the side that belongs to the other one: a message decides its chat
+          const rightBelongsToLeft = schema.tables
+            .get(joinPair.rightTarget)
+            ?.columns.some((c) => c.foreignKey?.targetTable === joinPair.leftTarget);
+          const { leftCol, rightCol, leftTarget, rightTarget } = rightBelongsToLeft
+            ? {
+                leftCol: joinPair.rightCol,
+                rightCol: joinPair.leftCol,
+                leftTarget: joinPair.rightTarget,
+                rightTarget: joinPair.leftTarget,
+              }
+            : joinPair;
           const leftRefs = availableRefsByTable.get(leftTarget) ?? [];
           const rightRefs = availableRefsByTable.get(rightTarget) ?? [];
 
@@ -713,6 +732,7 @@ export function synthesizeAutoParents(
             rightFkColumn: rightCol.name,
             groupPath: ['$fillRemaining'],
             overrides: Object.keys(fillOverrides).length > 0 ? fillOverrides : undefined,
+            autoSynthesized: true,
           });
         } else {
           // If a table has a singleton unique/PK column (e.g. CHECK (id = 1) or 1-variant enum)
@@ -779,8 +799,26 @@ export function synthesizeAutoParents(
 
   const getMaxCount = (count: CountSpec): number => (typeof count === 'number' ? count : count.max);
 
+  const declared = countDeclaredRows(workingNodes);
+
   // How many different parents each one-per-parent column needs over the whole plan
   const distinctParentsNeeded = new Map<string, number>();
+
+  const makeAutoLink = (
+    targetTable: string,
+    options: { distinct?: boolean; avoidSameRowTarget?: boolean } = {},
+  ): Record<string | symbol, unknown> => ({
+    [PICK_FROM_SYMBOL]: true,
+    source: { [ROWS_REF_SYMBOL]: true, id: '', tableName: targetTable },
+    auto: true,
+    ...options,
+  });
+
+  /** Links to the rows the plan already has, and creates one only when there is none. */
+  const linkToAnyParent = (targetTable: string): Record<string | symbol, unknown> => {
+    if (declared.least(targetTable) === 0) ensureAutoParentNode(targetTable, 1);
+    return makeAutoLink(targetTable);
+  };
 
   const pickOneParentEach = (
     tableName: string,
@@ -791,12 +829,10 @@ export function synthesizeAutoParents(
     const key = `${tableName}.${column.propertyName}`;
     const needed = (distinctParentsNeeded.get(key) ?? 0) + rows;
     distinctParentsNeeded.set(key, needed);
-    const parent = ensureAutoParentNode(targetTable, needed);
-    return {
-      [PICK_FROM_SYMBOL]: true,
-      source: { [ROWS_REF_SYMBOL]: true, id: parent.id, tableName: targetTable },
-      distinct: true,
-    };
+    // Rows that set this column themselves may use up any of the declared parents
+    const existing = declared.sets(tableName, column) ? 0 : declared.least(targetTable);
+    if (needed > existing) ensureAutoParentNode(targetTable, needed - existing);
+    return makeAutoLink(targetTable, { distinct: true });
   };
 
   const ensureAutoParentNode = (tableName: string, minCount = 1): RowPlanNode => {
@@ -814,8 +850,8 @@ export function synthesizeAutoParents(
       const overrides: Record<string, unknown> = { ...upgraded.overrides };
       const oneEach = findCompositeUniqueFkColumns(table, undefined, minCount);
       for (const col of table.columns) {
-        const current = overrides[col.propertyName] as { tableName?: string } | undefined;
-        if (!current || !(col.unique || oneEach.has(col.propertyName))) continue;
+        if (!(col.propertyName in overrides) || !(col.unique || oneEach.has(col.propertyName)))
+          continue;
         const target = findParentTable(table, col);
         if (target) overrides[col.propertyName] = pickOneParentEach(tableName, col, target, added);
       }
@@ -850,8 +886,7 @@ export function synthesizeAutoParents(
             return;
           }
         }
-        const parent = ensureAutoParentNode(target, 1);
-        overrides[col.propertyName] = { [ROW_REF_SYMBOL]: true, id: parent.id, tableName: target };
+        overrides[col.propertyName] = linkToAnyParent(target);
       };
 
       for (const cfk of table.compositeForeignKeys ?? []) {
@@ -891,16 +926,6 @@ export function synthesizeAutoParents(
     autoParentOrder.push(tableName);
     visitingAuto.delete(tableName);
     return node;
-  };
-
-  const ensureAutoParent = (tableName: string): RowRef => {
-    const node = ensureAutoParentNode(tableName, 1);
-    return { [ROW_REF_SYMBOL]: true, id: node.id, tableName };
-  };
-
-  const ensureAutoParentBatch = (tableName: string, count: number): RowsRef => {
-    const node = ensureAutoParentNode(tableName, Math.max(1, count));
-    return { [ROWS_REF_SYMBOL]: true, id: node.id, tableName };
   };
 
   const canInheritFromAncestors = (
@@ -945,6 +970,7 @@ export function synthesizeAutoParents(
     table: TableMeta,
     overrides: Readonly<Record<string, unknown>> | undefined,
     count: number,
+    ancestorTables: readonly string[] = [],
   ): Set<string> => {
     const distinctLeadCols = new Set<string>();
     const keys = [...(table.compositeUniqueKeys ?? []), ...(table.expressionUniqueKeys ?? [])];
@@ -960,7 +986,18 @@ export function synthesizeAutoParents(
         }
       }
       if (combinations >= count) continue;
-      const lead = cols.find((c) => c && findParentTable(table, c));
+      const parentCols = cols.filter(
+        (c): c is ColumnMeta => c !== undefined && findParentTable(table, c) !== undefined,
+      );
+      // Enough pairs of declared parents to give every row its own
+      const pairs = parentCols.reduce(
+        (n, c) => n * declared.least(findParentTable(table, c) as string),
+        1,
+      );
+      if (parentCols.length > 1 && pairs >= Math.max(count, declared.most(table.name))) continue;
+      const lead =
+        parentCols.find((c) => !ancestorTables.includes(findParentTable(table, c) as string)) ??
+        parentCols[0];
       if (lead) distinctLeadCols.add(lead.propertyName);
     }
     return distinctLeadCols;
@@ -977,7 +1014,7 @@ export function synthesizeAutoParents(
     const boundCompositeCols = new Set<string>();
     const distinctPairLeads =
       batchMaxCount > 1
-        ? findCompositeUniqueFkColumns(table, overrides, batchMaxCount)
+        ? findCompositeUniqueFkColumns(table, overrides, batchMaxCount, ancestorTables)
         : new Set<string>();
 
     // Handle composite foreign keys first so companion columns share a single parent row
@@ -1005,7 +1042,7 @@ export function synthesizeAutoParents(
         batchMaxCount > 1 && cfkCols.some((c) => c.unique || distinctPairLeads.has(c.propertyName));
       patched[leadCol.propertyName] = mustDiffer
         ? pickOneParentEach(table.name, leadCol, cfk.targetTable, batchMaxCount)
-        : ensureAutoParent(cfk.targetTable);
+        : linkToAnyParent(cfk.targetTable);
       for (const c of cfkCols) boundCompositeCols.add(c.propertyName);
     }
 
@@ -1062,14 +1099,15 @@ export function synthesizeAutoParents(
       } else if (hasMultipleFksToSameTarget) {
         // Two unbound FKs to the same target table (e.g. blockerId & blockedId -> users):
         // ensure >= 2 parent rows and avoid picking the same row on the second FK.
-        const minParents = Math.max(batchMaxCount, 2);
-        patched[col.propertyName] = {
-          [PICK_FROM_SYMBOL]: true,
-          source: ensureAutoParentBatch(target, minParents),
-          ...(isSecondFkToSameTarget ? { avoidSameRowTarget: true } : {}),
-        };
+        const existing = declared.least(target);
+        if (existing === 0) ensureAutoParentNode(target, Math.max(batchMaxCount, 2));
+        else if (existing === 1) ensureAutoParentNode(target, 1);
+        patched[col.propertyName] = makeAutoLink(
+          target,
+          isSecondFkToSameTarget ? { avoidSameRowTarget: true } : {},
+        );
       } else {
-        patched[col.propertyName] = ensureAutoParent(target);
+        patched[col.propertyName] = linkToAnyParent(target);
       }
     }
 
@@ -1126,10 +1164,6 @@ export function synthesizeAutoParents(
   };
 
   const transformed = transformNodes(workingNodes, []);
-  if (autoParentOrder.length === 0 && !graph.fillRemaining) {
-    return graph;
-  }
-
   const synthesizedPrefix = autoParentOrder
     .map((t) => autoParentNodes.get(t))
     .filter((n): n is RowPlanNode => n !== undefined);
@@ -1234,6 +1268,10 @@ export function expandPlan(
     return key;
   };
 
+  // Links left open until every row is known
+  const pendingLinks = new Map<string, readonly PendingLink[]>();
+  const edgesByRowId = new Map<string, ExpandedRowEdge[]>();
+
   const buildRowEdgesAndOverrides = (
     table: TableMeta,
     overrides: Readonly<Record<string, unknown>>,
@@ -1242,7 +1280,12 @@ export function expandPlan(
     scopeRowIds: ReadonlyMap<string, readonly string[]>,
     ancestors: readonly ScopedAncestor[],
     extraEdges?: readonly ExpandedRowEdge[],
-  ): { edges: ExpandedRowEdge[]; cleanedOverrides: Record<string, unknown> } => {
+  ): {
+    edges: ExpandedRowEdge[];
+    cleanedOverrides: Record<string, unknown>;
+    links: PendingLink[];
+  } => {
+    const links: PendingLink[] = [];
     const edges: ExpandedRowEdge[] = extraEdges ? [...extraEdges] : [];
     const boundFkProps = new Set<string>(edges.map((e) => e.fkColumn));
     const cleanedOverrides: Record<string, unknown> = {};
@@ -1303,6 +1346,20 @@ export function expandPlan(
         boundFkProps.add(colProp);
         bindCompositeCompanions(col, resolvedTargetTable, targetRowId);
         markParentUsed(`${table.name}.${colProp}`, targetRowId);
+      } else if (isPickFromRef(value) && value.auto && col) {
+        links.push({
+          column: col,
+          targetTable: getRowSourceTableName(value.source) as string,
+          distinct: Boolean(col.unique || value.distinct),
+          seed: deriveCellSeed({
+            rootSeed: graph.rootSeed,
+            rowPath,
+            table: table.name,
+            column: col.name,
+            tableSalt,
+          }),
+        });
+        boundFkProps.add(colProp);
       } else if (isPickFromRef(value)) {
         const candidates = resolveSourceRowIds(value.source, scopeRowIds);
         if (candidates.length === 0) {
@@ -1422,7 +1479,7 @@ export function expandPlan(
       }
     }
 
-    return { edges, cleanedOverrides };
+    return { edges, cleanedOverrides, links };
   };
 
   const expandRowNode = (
@@ -1464,7 +1521,7 @@ export function expandPlan(
         ? `${basePrefix}${anchor}`
         : `${basePrefix}${node.tableName}/#${cohortOffset + i}`;
 
-      const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
+      const { edges, cleanedOverrides, links } = buildRowEdgesAndOverrides(
         table,
         overrides,
         rowPath,
@@ -1475,6 +1532,8 @@ export function expandPlan(
 
       const rowId = nextRowId(node.tableName);
       createdIds.push(rowId);
+      edgesByRowId.set(rowId, edges);
+      if (links.length > 0) pendingLinks.set(rowId, links);
       pushRow({
         rowId,
         refId: node.id,
@@ -1515,7 +1574,7 @@ export function expandPlan(
       const rowValues = node.rows[i] ?? {};
       const anchor = buildRowAnchorSegment(table, rowValues, node.upsertTargetColumns);
       const rowPath = anchor ? `${basePrefix}${anchor}` : `${basePrefix}${node.tableName}/#${i}`;
-      const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
+      const { edges, cleanedOverrides, links } = buildRowEdgesAndOverrides(
         table,
         rowValues,
         rowPath,
@@ -1526,6 +1585,8 @@ export function expandPlan(
 
       const rowId = nextRowId(node.tableName);
       createdIds.push(rowId);
+      edgesByRowId.set(rowId, edges);
+      if (links.length > 0) pendingLinks.set(rowId, links);
       pushRow({
         rowId,
         refId: node.id,
@@ -1620,7 +1681,7 @@ export function expandPlan(
         const rightSpec = rowsById.get(rightRowId);
         if (!rightSpec) continue;
 
-        const rowPath = `${basePrefix}${leftSpec.rowPath}/${joinTable.name}[${rightSpec.rowPath}]`;
+        const rowPath = `${basePrefix}${leftSpec.rowPath}/${joinTable.name}${node.autoSynthesized ? `/#${j}` : `[${rightSpec.rowPath}]`}`;
         const pairEdges: ExpandedRowEdge[] = [
           {
             fkColumn: leftFkCol.propertyName,
@@ -1634,18 +1695,28 @@ export function expandPlan(
           },
         ];
 
-        const { edges, cleanedOverrides } = buildRowEdgesAndOverrides(
+        const { edges, cleanedOverrides, links } = buildRowEdgesAndOverrides(
           joinTable,
           overrides,
           rowPath,
           factory?.seed,
           scopeRowIds,
           ancestors,
-          pairEdges,
+          node.autoSynthesized ? pairEdges.slice(0, 1) : pairEdges,
         );
+        if (node.autoSynthesized) {
+          links.push({
+            column: rightFkCol,
+            targetTable: rightSpec.tableName,
+            distinct: rightFkCol.unique,
+            seed: connectSeed,
+          });
+        }
 
         const rowId = nextRowId(joinTable.name);
         createdIds.push(rowId);
+        edgesByRowId.set(rowId, edges);
+        if (links.length > 0) pendingLinks.set(rowId, links);
         pushRow({
           rowId,
           refId: node.id,
@@ -1752,6 +1823,57 @@ export function expandPlan(
     activeTableNames.length > 0
       ? topologicalSort(schema, activeTableNames)
       : { order: [] as readonly string[], deferredFkEdges: [] };
+
+  if (pendingLinks.size > 0) {
+    linkRows({
+      schema,
+      tableOrder: topo.order,
+      rowsByTable,
+      rowsById,
+      pending: pendingLinks,
+      edgesOf: (rowId) => edgesByRowId.get(rowId) as ExpandedRowEdge[],
+      usedParents: usedUniqueFkTargets,
+      stableKeyOf,
+      createParent: (tableName, givenEdges, rowPath) => {
+        const table = schema.tables.get(tableName) as TableMeta;
+        const edges = [...givenEdges];
+        const bound = new Set(edges.map((e) => e.fkColumn));
+        const factory = factories.get(tableName);
+        const links: PendingLink[] = [];
+        for (const column of table.columns) {
+          const targetTable = findParentTable(table, column);
+          if (!targetTable || bound.has(column.propertyName) || !needsParentRow(column)) continue;
+          const composite = findCompositeFkForColumn(table, column, targetTable);
+          for (const name of composite?.cfk.columns ?? [column.name]) {
+            bound.add(findColumnByPropOrSqlName(table, name)?.propertyName ?? name);
+          }
+          const seed = deriveCellSeed({
+            rootSeed: graph.rootSeed,
+            rowPath,
+            table: tableName,
+            column: column.name,
+            tableSalt: factory?.seed,
+          });
+          links.push({ column, targetTable, seed, distinct: column.unique });
+        }
+        const rowId = nextRowId(tableName);
+        edgesByRowId.set(rowId, edges);
+        if (links.length > 0) pendingLinks.set(rowId, links);
+        pushRow({
+          rowId,
+          refId: `$auto_${tableName}`,
+          tableName,
+          rowPath,
+          index: rowsByTable.get(tableName)?.length ?? 0,
+          kind: 'add',
+          factory,
+          overrides: {},
+          edges,
+        });
+        return rowId;
+      },
+    });
+  }
 
   const batches: ExpandedTableBatch[] = topo.order.map((tableName) => ({
     tableName,

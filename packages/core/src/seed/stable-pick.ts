@@ -18,6 +18,11 @@ function mix32(value: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+/** The candidate with the highest score is the pick for this seed. */
+export function stableScore(seed: number, lo: number, hi: number): number {
+  return mix32(mix32(seed ^ lo) ^ hi);
+}
+
 /**
  * Picks up to `count` distinct items by rendezvous hashing: every item gets a score from
  * (seed, own identity) and the highest scores win. Growing a list from n to n+1 items therefore
@@ -32,7 +37,7 @@ export function pickStable<T>(
 ): readonly T[] {
   const scoreOf = (item: T): number => {
     const { lo, hi } = keyOf(item);
-    return mix32(mix32(seed ^ lo) ^ hi);
+    return stableScore(seed, lo, hi);
   };
 
   if (count === 1) {

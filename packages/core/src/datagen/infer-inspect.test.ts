@@ -977,7 +977,7 @@ describe('inspectSchema', () => {
     expect(byCol.get('priceCents')?.source).toBe('matcher');
     expect(byCol.get('city')?.source).toBe('dataset');
     expect(byCol.get('gstin')).toMatchObject({ source: 'sql_fallback', confidence: 'low' });
-    expect(byCol.get('code')).toMatchObject({ source: 'sql_fallback', confidence: 'low' });
+    expect(byCol.get('code')).toMatchObject({ source: 'heuristic', confidence: 'low' });
     expect(report.lowConfidenceColumns.map((c) => c.column)).toEqual(['gstin', 'code']);
   });
 

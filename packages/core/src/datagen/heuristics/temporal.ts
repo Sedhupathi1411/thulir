@@ -33,7 +33,7 @@ const LIFECYCLE_STATUS_MAP: Readonly<Record<string, readonly string[]>> = {
 
 const SOFT_DELETE_KEYS = ['deleted_at', 'archived_at', 'removed_at'] as const;
 
-const CREATION_DATE_KEYS = [
+export const CREATION_DATE_KEYS = [
   'created_at',
   'inserted_at',
   'registered_at',
@@ -66,6 +66,7 @@ const START_DATE_CANDIDATES = [
 ] as const;
 
 const END_DATE_SUFFIXES = [
+  'expires',
   'ends_at',
   'end_date',
   'ended_at',
@@ -81,6 +82,7 @@ const END_DATE_SUFFIXES = [
 ] as const;
 
 const EXPIRY_OR_DUE_SUFFIXES = [
+  'expires',
   'expires_at',
   'expiry_date',
   'expiration_date',
@@ -101,6 +103,20 @@ function resolveLifecycleStates(key: string): readonly string[] | undefined {
     }
   }
   return undefined;
+}
+
+const YEAR_MS = 365 * 86_400_000;
+
+/** Keeps the value when it is late enough, and otherwise its relative place in the time that is left. */
+function moveAfter(kind: TemporalFormatKind, maxLength?: number) {
+  return (value: unknown, date: Date, now: Date): unknown => {
+    const ms = coerceToDate(value, now).getTime();
+    const floor = date.getTime();
+    if (isDateOnlyKind(kind) ? ms >= floor - (floor % 86_400_000) : ms >= floor) return value;
+    const place = Math.min(1, Math.max(0, 1 - (now.getTime() - ms) / YEAR_MS));
+    const left = Math.max(0, now.getTime() - floor);
+    return formatTemporal(new Date(floor + Math.floor(place * left)), kind, maxLength);
+  };
 }
 
 function isDateOnlyKind(kind: TemporalFormatKind): boolean {
@@ -134,7 +150,10 @@ export function resolveTemporalHeuristic(
   const lifecycleStates = resolveLifecycleStates(key);
   if (column.nullable && lifecycleStates) {
     const statusCol = findSiblingStatusColumn(table, column);
-    const createdCol = findSiblingColumn(table, column, ['created_at', 'inserted_at']);
+    const createdCol =
+      (/(completed|finished|closed|resolved)_at$/.test(key)
+        ? findSiblingColumn(table, column, ['started_at'])
+        : undefined) ?? findSiblingColumn(table, column, ['created_at', 'inserted_at']);
     if (statusCol) {
       const activeSet = new Set(lifecycleStates);
       return {
@@ -171,6 +190,7 @@ export function resolveTemporalHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'creation timestamp',
+      moveAfter: moveAfter(kind, maxLength),
       generate: ({ faker, now }) =>
         formatTemporal(faker.date.past({ years: 1, refDate: now }), kind, maxLength),
     };
@@ -220,7 +240,25 @@ export function resolveTemporalHeuristic(
     };
   }
 
-  if ((START_DATE_CANDIDATES as readonly string[]).includes(key)) {
+  // `period_end` and `trial_end` follow `period_start` and `trial_start`
+  if (key.endsWith('_end')) {
+    const startCol = findSiblingColumn(table, column, [key.replace(/end$/, 'start')]);
+    if (startCol) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: `30 days after row.${startCol.propertyName}`,
+        generate: (ctx) => {
+          const start = coerceToDate(ctx.row[startCol.propertyName], ctx.now);
+          return formatTemporal(new Date(start.getTime() + 30 * 86_400_000), kind, maxLength);
+        },
+      };
+    }
+  }
+
+  const startsAfterCreation =
+    key === 'started_at' && findSiblingColumn(table, column, ['created_at', 'inserted_at']);
+  if ((START_DATE_CANDIDATES as readonly string[]).includes(key) && !startsAfterCreation) {
     return {
       confidence: 'high',
       source: 'heuristic',
@@ -276,8 +314,17 @@ export function resolveTemporalHeuristic(
   }
 
   // Generic domain event timestamps (`*_at`, `at`, `timestamp`, `*_timestamp`)
-  if (key === 'at' || key.endsWith('_at') || key === 'timestamp' || key.endsWith('_timestamp')) {
-    const createdCol = findSiblingColumn(table, column, ['created_at', 'inserted_at']);
+  if (
+    key.endsWith('_start') ||
+    key === 'at' ||
+    key.endsWith('_at') ||
+    key === 'timestamp' ||
+    key.endsWith('_timestamp')
+  ) {
+    const createdCol =
+      (/(completed|finished|closed|resolved)_at$/.test(key)
+        ? findSiblingColumn(table, column, ['started_at'])
+        : undefined) ?? findSiblingColumn(table, column, ['created_at', 'inserted_at']);
     if (createdCol) {
       return {
         confidence: 'high',
@@ -293,6 +340,7 @@ export function resolveTemporalHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'event timestamp',
+      moveAfter: moveAfter(kind, maxLength),
       generate: ({ faker, now }) =>
         formatTemporal(faker.date.past({ years: 1, refDate: now }), kind, maxLength),
     };

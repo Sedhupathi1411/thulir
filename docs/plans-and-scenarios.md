@@ -219,7 +219,7 @@ it('blocks suspended users from creating tasks', () =>
 ```
 
 - **Automatic rollback**: `withTestPlan` runs inside a database transaction and always rolls back when your callback finishes (on both pass and failure), leaving zero leftover rows.
-- **Auto-created parents**: If you add a child row without adding its required parent (such as `users` without `organizations`), Thulir creates the minimal parent chain automatically — using any [factory defaults](./customizing-data.md) you've registered.
+- **Auto-created parents**: If the plan has no row at all for a required parent (such as `users` without `organizations`), Thulir creates the minimal parent chain automatically — using any [factory defaults](./customizing-data.md) you've registered.
 - **Typed row handles**: Call `seeded.get(ref)` after `await plan.push()` to read the inserted row (including generated IDs and columns). You can also pass factory traits like `plan.add(userFactory.traits.suspended)` — see [Factories, Matchers & Datasets](./customizing-data.md).
 
 - **Its own seed**: Without a `seed`, `withTestPlan` uses one derived from your project seed, so test rows do not clash with rows your scenarios already inserted.
@@ -231,6 +231,27 @@ Cloudflare D1, Durable Objects and `drizzle-orm/neon-http` have no such transact
 
 `better-sqlite3` and `bun:sqlite` have a single connection, so tests that share one cannot overlap (`test.concurrent`).
 :::
+
+---
+
+## Links You Leave Out
+
+When you do not say which parent a row has, Thulir picks one from the rows in your plan, wherever they are declared:
+
+```ts
+plan.addMany(schema.organizations, 5);
+plan.addMany(schema.users, 40); // spread over the 5 organizations
+plan.addMany(schema.tasks, 200); // the assignee is a user of the task's own organization
+```
+
+- **Children spread over all parents.** Adding a parent later moves only a few of them.
+- **The links of one row agree.** A task, its project and its assignee share an organization. A vote's chat is the chat of its message.
+- **`userId` and `ownerId` agree too**, so an attachment belongs to the owner of its post. The exceptions are tables where people act on each other's records, such as comments, likes, reviews and members. Thulir recognises those by name, or by a unique key such as `(userId, postId)`.
+- **Children are created after their parents**, when Thulir generates both dates.
+
+A link you set yourself is never changed. If nothing fits, such as an organization without any users, Thulir uses a parent that does not match rather than failing, so create users inside the `forEach` when that matters. Optional foreign keys stay `null` unless you set them or use `fillRemaining`.
+
+If Thulir guesses wrong, set the link: `plan.add(schema.tasks, { assigneeId: user })`.
 
 ---
 

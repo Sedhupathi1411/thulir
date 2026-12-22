@@ -1,5 +1,6 @@
 import type { ColumnDataType, ColumnMeta, ForeignKeyMeta, TableMeta } from '../schema/types.ts';
 import { resolveBooleanHeuristic } from './heuristics/boolean.ts';
+import { resolveCommonHeuristic, singularize } from './heuristics/common.ts';
 import { resolveContentHeuristic } from './heuristics/content.ts';
 import { generateSqlFallback } from './heuristics/fallback.ts';
 import { resolveIdentityHeuristic } from './heuristics/identity.ts';
@@ -288,6 +289,14 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       };
     }
     if (arrayRule) return arrayRule;
+    if (element.kind === 'string') {
+      const itemRule = resolveCommonHeuristic({
+        ...input,
+        key: singularize(key),
+        column: { ...column, dataType: element },
+      });
+      if (itemRule) return { ...itemRule, generate: (ctx) => [itemRule.generate(ctx)] };
+    }
   }
 
   if (column.dataType.kind === 'json' && column.dataType.shape === 'array') {
@@ -348,6 +357,9 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       generate: () => null,
     };
   }
+
+  const commonRule = resolveCommonHeuristic(input);
+  if (commonRule) return commonRule;
 
   return {
     confidence: 'low',

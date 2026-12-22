@@ -81,8 +81,7 @@ export function resolveContentHeuristic(
       source: 'heuristic',
       reason: 'short title',
       generate: ({ faker, attempt }) => {
-        const raw = faker.lorem.sentence({ min: 3, max: 6 }).replace(/\.$/, '');
-        return applyUniqueSalt(raw, attempt, ' ', maxLength);
+        return applyUniqueSalt(faker.company.catchPhrase(), attempt, ' ', maxLength);
       },
     };
   }

@@ -110,7 +110,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 - **Made for thousands of rows, not millions.** All rows are built in memory, at a few hundred to a few thousand per second, depending on the schema.
 - **Constraints must be in your Drizzle schema.** Thulir cannot see triggers, or constraints that exist only in the database.
 - **A few constraints need your help**, such as a CHECK that looks inside JSON. The database rejects those rows until you set the column in a factory.
-- **Values are plausible, not meaningful.** Columns that only make sense in your domain get placeholder text. `npx thulir inspect --low-only` lists them.
+- **Values are plausible, not meaningful.** Descriptions are placeholder text, statuses are guesses, and an order's total does not add up from its items. Use a [factory](./docs/customizing-data.md) where that matters. `npx thulir inspect --low-only` lists the columns Thulir had to guess.
 - **`skipExisting` needs something to recognise a row by**: a unique column or `matchBy`. It tells you which tables have neither.
 - **Upgrading Thulir can change generated values.** Pin the version if you depend on exact ones.
 

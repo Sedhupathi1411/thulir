@@ -30,6 +30,11 @@ export interface PickFromRef<out TRow = unknown> {
   readonly distinct?: boolean;
   /** Internal hint: avoid picking the same row ID already bound to another FK to the same target table on this row. */
   readonly avoidSameRowTarget?: boolean;
+  /**
+   * Internal: a link Thulir makes itself. Any row of the parent table will do, so it is chosen after
+   * the whole plan is known, together with the row's other links.
+   */
+  readonly auto?: boolean;
 }
 
 export type FieldValueOrRef<
@@ -86,6 +91,8 @@ export interface ConnectPlanNode extends BasePlanNode {
   readonly leftFkColumn?: string;
   readonly rightFkColumn?: string;
   readonly overrides?: Readonly<Record<string, unknown>>;
+  /** Made by `fillRemaining`: the right side is chosen like any other automatic link. */
+  readonly autoSynthesized?: boolean;
 }
 
 export interface ForEachPlanNode extends BasePlanNode {

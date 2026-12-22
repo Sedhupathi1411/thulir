@@ -27,7 +27,10 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
       return dataType.asString ? val.toFixed(scale) : val;
     }
     case 'string': {
-      const raw = attempt > 0 ? `${faker.word.sample()}_${attempt}` : faker.lorem.words(2);
+      const raw =
+        attempt > 0
+          ? `${faker.word.sample()}_${attempt}`
+          : `${faker.word.adjective()} ${faker.word.noun()}`;
       return clampString(raw, dataType.maxLength);
     }
     case 'datetime':
