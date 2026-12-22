@@ -16,6 +16,8 @@ export type ColumnDataType =
   | { kind: 'datetime'; timezone?: boolean }
   | { kind: 'enum'; variants: readonly string[] }
   | { kind: 'array'; element: ColumnDataType }
+  /** pgvector `vector` or `halfvec`: exactly `dimensions` numbers. */
+  | { kind: 'vector'; dimensions: number }
   | { kind: 'json'; shape?: 'array' | 'object' }
   | { kind: 'binary' }
   | { kind: 'unknown'; nativeType: string };

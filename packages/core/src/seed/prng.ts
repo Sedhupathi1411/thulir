@@ -97,8 +97,15 @@ export function createPrng(seed: number): Prng {
   return { next, int, pick, sampleDistinct };
 }
 
-export function createCellFaker(seed: number, referenceDate?: ReferenceDateInput): Faker {
-  const core = createMulberry32(seed);
+export interface ReusableFaker {
+  readonly faker: Faker;
+  /** Restores the exact state of a new Faker with this seed and reference date. */
+  reset(seed: number, referenceDate?: ReferenceDateInput): void;
+}
+
+/** Building a Faker costs far more than using one, so a run resets a few instead of building many. */
+export function createReusableFaker(): ReusableFaker {
+  const core = createMulberry32(0);
 
   const randomizer: Randomizer = {
     next: () => core.next(),
@@ -119,7 +126,18 @@ export function createCellFaker(seed: number, referenceDate?: ReferenceDateInput
     locale: [en, base],
     randomizer,
   });
-  faker.setDefaultRefDate(resolveReferenceDate(referenceDate));
+  return {
+    faker,
+    reset(seed, referenceDate) {
+      core.reseed(seed);
+      faker.setDefaultRefDate(resolveReferenceDate(referenceDate));
+    },
+  };
+}
+
+export function createCellFaker(seed: number, referenceDate?: ReferenceDateInput): Faker {
+  const { faker, reset } = createReusableFaker();
+  reset(seed, referenceDate);
   return faker;
 }
 

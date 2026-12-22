@@ -41,6 +41,14 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
       return new Uint8Array([faker.number.int({ min: 0, max: 255 })]);
     case 'array':
       return [generateSqlFallback(dataType.element, ctx)];
+    case 'vector': {
+      const raw = Array.from({ length: dataType.dimensions }, () =>
+        faker.number.float({ min: -1, max: 1 }),
+      );
+      // Unit length, like most embedding models, so cosine and dot-product search both work
+      const norm = Math.hypot(...raw) || 1;
+      return raw.map((n) => Number((n / norm).toFixed(6)));
+    }
     case 'unknown':
       return faker.string.alphanumeric(8);
   }

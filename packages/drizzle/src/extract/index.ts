@@ -46,7 +46,7 @@ interface RawDrizzleColumn {
   readonly unsigned?: boolean;
   /** Drizzle 0.x wraps array columns around their element column. */
   readonly baseColumn?: RawDrizzleColumn;
-  /** Drizzle 1.x keeps the element column and counts array dimensions (vectors also use this). */
+  /** Drizzle 1.x keeps the element column and counts array dimensions. */
   readonly dimensions?: number;
   readonly getSQLType?: () => string;
 }
@@ -352,16 +352,34 @@ function normalizeDataType(dataType: string): string {
   return type === 'object' && constraint ? constraint : type;
 }
 
+/** Reads `vector(1536)` or `halfvec(1536)`, from Drizzle's own columns or a customType. */
+function readVectorDimensions(col: RawDrizzleColumn): number | undefined {
+  if (!/Vector$|Custom/i.test(col.columnType)) return undefined;
+  try {
+    const match = /^(?:vector|halfvec)\((\d+)\)$/i.exec(col.getSQLType?.().trim() ?? '');
+    return match ? Number(match[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function mapColumnDataType(
   col: RawDrizzleColumn,
   checkEnumVariants?: readonly string[],
   numericBounds?: ExtractedNumericBounds,
   jsonShape?: 'array' | 'object',
 ): ColumnDataType {
-  if (col.dimensions && !/Vector$/i.test(col.columnType)) {
+  // On 0.x vectors, `dimensions` is the vector's size; 1.x moved that to `length`
+  const isSizeOfVector = /Vector$/i.test(col.columnType) && col.length === undefined;
+  if (col.dimensions && !isSizeOfVector) {
     let element = mapColumnDataType(Object.create(col, { dimensions: { value: undefined } }));
     for (let i = 1; i < col.dimensions; i++) element = { kind: 'array', element };
     return { kind: 'array', element };
+  }
+
+  const vectorDimensions = readVectorDimensions(col);
+  if (vectorDimensions) {
+    return { kind: 'vector', dimensions: vectorDimensions };
   }
 
   if (col.enumValues && col.enumValues.length > 0) {

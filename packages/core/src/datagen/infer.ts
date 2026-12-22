@@ -267,6 +267,15 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     if (booleanRule) return booleanRule;
   }
 
+  if (column.dataType.kind === 'vector') {
+    return {
+      confidence: 'high',
+      source: 'heuristic',
+      reason: `random unit vector (${column.dataType.dimensions} dimensions)`,
+      generate: (ctx) => generateSqlFallback(column.dataType, ctx),
+    };
+  }
+
   if (column.dataType.kind === 'array') {
     const arrayRule = resolveArrayRule(input, column.dataType.element);
     if (arrayRule) return arrayRule;

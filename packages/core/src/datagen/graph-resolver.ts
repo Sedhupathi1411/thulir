@@ -1,3 +1,4 @@
+import type { Faker } from '@faker-js/faker';
 import {
   type AnyDataset,
   type DatasetMatch,
@@ -20,11 +21,14 @@ import type { ExpandedPlan, ExpandedRowSpec } from '../graph/types.ts';
 import type { ColumnMeta, SchemaMeta, TableMeta } from '../schema/types.ts';
 import { deriveCellSeed, deriveDatasetSeed, type SeedValue } from '../seed/hash.ts';
 import {
-  createCellFaker,
   createPrng,
+  createReusableFaker,
   type ReferenceDateInput,
+  type ReusableFaker,
   resolveReferenceDate,
 } from '../seed/prng.ts';
+import { pickStable } from '../seed/stable-pick.ts';
+import { type DatasetEntry, indexDatasetRecords } from './dataset-index.ts';
 import { type InferredColumnRule, resolveBuiltinRule } from './infer.ts';
 import { createUniqueTracker, type UniqueTracker } from './unique.ts';
 
@@ -332,7 +336,9 @@ class GraphResolutionEngine {
   private readonly deferredCellsMap = new Map<string, DeferredDerivedCell>();
   private readonly resolvingStack: StackFrame[] = [];
 
-  private readonly loadedDatasetArrays = new Map<string, readonly Record<string, unknown>[]>();
+  private readonly loadedDatasets = new Map<string, readonly DatasetEntry[]>();
+  private readonly idleFakers: ReusableFaker[] = [];
+  private readonly builtinRules = new Map<ColumnMeta, InferredColumnRule>();
   private readonly pickedDatasetRecords = new Map<string, Record<string, unknown>>();
   private readonly rowProxies = new Map<string, Record<string, unknown>>();
 
@@ -464,7 +470,7 @@ class GraphResolutionEngine {
       }
     }
 
-    const builtin = resolveBuiltinRule(table, column);
+    const builtin = this.getBuiltinRule(table, column);
     return {
       kind: 'builtin',
       sourceLabel: formatBuiltinSourceLabel(builtin.source),
@@ -745,6 +751,33 @@ class GraphResolutionEngine {
     return constraints;
   }
 
+  /**
+   * Lends a Faker to one generator call. Generators can nest (reading `row.x` may generate `x`), so
+   * each call in progress holds its own. An async generator keeps its Faker for good, because it may
+   * still be using it while other cells resolve.
+   */
+  private withFaker(seed: number, generate: (faker: Faker) => unknown): unknown {
+    const lent = this.idleFakers.pop() ?? createReusableFaker();
+    lent.reset(seed, this.now);
+    let isAsync = false;
+    try {
+      const value = generate(lent.faker);
+      isAsync = isPromiseLike(value);
+      return value;
+    } finally {
+      if (!isAsync) this.idleFakers.push(lent);
+    }
+  }
+
+  private getBuiltinRule(table: TableMeta, column: ColumnMeta): InferredColumnRule {
+    let rule = this.builtinRules.get(column);
+    if (!rule) {
+      rule = resolveBuiltinRule(table, column);
+      this.builtinRules.set(column, rule);
+    }
+    return rule;
+  }
+
   private produceDatasetAttempt(
     rowSpec: ExpandedRowSpec,
     table: TableMeta,
@@ -771,10 +804,8 @@ class GraphResolutionEngine {
       datasetName: datasetId,
       tableSalt: rowSpec.factory?.seed,
     });
-    const prng = createPrng(dsSeed);
-
     if (dataset.pick) {
-      const result = dataset.pick(constraints, prng);
+      const result = dataset.pick(constraints, createPrng(dsSeed));
       if (isPromiseLike(result)) {
         const promise = Promise.resolve(result).then((rec) => {
           const record = rec as Record<string, unknown>;
@@ -792,7 +823,7 @@ class GraphResolutionEngine {
     }
 
     const pickFromRecords = (
-      records: readonly Record<string, unknown>[],
+      records: readonly DatasetEntry[],
     ): { record: Record<string, unknown>; value: unknown } => {
       if (records.length === 0) {
         throw new Error(`Dataset "${dataset.name}" loaded an empty records array`);
@@ -801,17 +832,18 @@ class GraphResolutionEngine {
       const filtered =
         entries.length === 0
           ? records
-          : records.filter((rec) => entries.every(([k, v]) => rec[k] === v));
+          : records.filter(({ record }) => entries.every(([k, v]) => record[k] === v));
       if (filtered.length === 0) {
         throw new Error(
           `Dataset "${dataset.name}" has no records matching constraints ${JSON.stringify(constraints)} for table "${table.name}"`,
         );
       }
-      const record = prng.pick(filtered);
+      const [picked] = pickStable(filtered, 1, dsSeed, (entry) => entry.key);
+      const { record } = picked as DatasetEntry;
       return { record, value: record[fieldKey] };
     };
 
-    const existingLoaded = this.loadedDatasetArrays.get(dataset.name);
+    const existingLoaded = this.loadedDatasets.get(dataset.name);
     if (existingLoaded) {
       const { record, value } = pickFromRecords(existingLoaded);
       return {
@@ -826,15 +858,15 @@ class GraphResolutionEngine {
       const loaded = dataset.records();
       if (isPromiseLike(loaded)) {
         const promise = Promise.resolve(loaded).then((arr) => {
-          const list = arr as readonly Record<string, unknown>[];
-          this.loadedDatasetArrays.set(dataset.name, list);
+          const list = indexDatasetRecords(dataset, arr as readonly Record<string, unknown>[]);
+          this.loadedDatasets.set(dataset.name, list);
           const { record, value } = pickFromRecords(list);
           return { __datasetRecord: record, value };
         });
         return { value: promise };
       }
-      const list = loaded as readonly Record<string, unknown>[];
-      this.loadedDatasetArrays.set(dataset.name, list);
+      const list = indexDatasetRecords(dataset, loaded as readonly Record<string, unknown>[]);
+      this.loadedDatasets.set(dataset.name, list);
       const { record, value } = pickFromRecords(list);
       return {
         value,
@@ -844,8 +876,11 @@ class GraphResolutionEngine {
       };
     }
 
-    const staticList = (dataset.records ?? []) as readonly Record<string, unknown>[];
-    this.loadedDatasetArrays.set(dataset.name, staticList);
+    const staticList = indexDatasetRecords(
+      dataset,
+      (dataset.records ?? []) as readonly Record<string, unknown>[],
+    );
+    this.loadedDatasets.set(dataset.name, staticList);
     const { record, value } = pickFromRecords(staticList);
     return {
       value,
@@ -909,8 +944,7 @@ class GraphResolutionEngine {
         columnSalt,
       });
 
-      const ctx: ColumnGeneratorContext<Record<string, unknown>> = {
-        faker: createCellFaker(seed, this.now),
+      const ctx: Omit<ColumnGeneratorContext<Record<string, unknown>>, 'faker'> = {
         now: new Date(this.now.getTime()),
         row: this.getRowProxy(rowSpec.rowId),
         related: this.createRelatedAccessor(rowSpec.rowId),
@@ -919,7 +953,7 @@ class GraphResolutionEngine {
         rowPath: rowSpec.rowPath,
       };
 
-      return { value: generator(ctx) };
+      return { value: this.withFaker(seed, (faker) => generator({ ...ctx, faker })) };
     }
 
     if (strategy.kind === 'matcher' && strategy.matcher) {
@@ -932,8 +966,8 @@ class GraphResolutionEngine {
         columnSalt: strategy.matcher.seed,
       });
 
-      const ctx: MatcherGeneratorContext = {
-        faker: createCellFaker(seed, this.now),
+      const { matcher } = strategy;
+      const ctx: Omit<MatcherGeneratorContext, 'faker'> = {
         now: new Date(this.now.getTime()),
         row: this.getRowProxy(rowSpec.rowId),
         related: this.createRelatedAccessor(rowSpec.rowId),
@@ -944,14 +978,14 @@ class GraphResolutionEngine {
         column,
       };
 
-      return { value: strategy.matcher.generate(ctx) };
+      return { value: this.withFaker(seed, (faker) => matcher.generate({ ...ctx, faker })) };
     }
 
     if (strategy.kind === 'dataset' && strategy.datasetMatch) {
       return this.produceDatasetAttempt(rowSpec, table, strategy.datasetMatch, attempt);
     }
 
-    const builtin = strategy.builtin ?? resolveBuiltinRule(table, column);
+    const builtin = strategy.builtin ?? this.getBuiltinRule(table, column);
     const seed = deriveCellSeed({
       rootSeed: this.rootSeed,
       rowPath: attempt > 0 ? `${rowSpec.rowPath}#retry:${attempt}` : rowSpec.rowPath,
@@ -961,14 +995,16 @@ class GraphResolutionEngine {
     });
 
     return {
-      value: builtin.generate({
-        faker: createCellFaker(seed, this.now),
-        now: new Date(this.now.getTime()),
-        row: this.getRowProxy(rowSpec.rowId),
-        table,
-        column,
-        attempt,
-      }),
+      value: this.withFaker(seed, (faker) =>
+        builtin.generate({
+          faker,
+          now: new Date(this.now.getTime()),
+          row: this.getRowProxy(rowSpec.rowId),
+          table,
+          column,
+          attempt,
+        }),
+      ),
     };
   }
 

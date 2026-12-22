@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { vector } from '@electric-sql/pglite-pgvector';
 import { createClient } from '@libsql/client';
 import BetterSqlite3 from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
@@ -233,7 +234,7 @@ describe.each(drivers)('real driver: $name', ({ dialect, open }) => {
 // Starting PGlite is slow, so the tests below share one; each uses its own tables
 let sharedPg: PGlite;
 beforeAll(async () => {
-  sharedPg = new PGlite();
+  sharedPg = new PGlite({ extensions: { vector } });
   await sharedPg.waitReady;
 });
 afterAll(() => sharedPg.close());
@@ -409,4 +410,23 @@ it('generates values Postgres accepts for common column types', async () => {
   const stored = await db.select().from(samples);
   expect(stored).toHaveLength(25);
   expect(stored.every((r) => Array.isArray(r.tags) && Array.isArray(r.moods))).toBe(true);
+});
+
+it('fills pgvector columns with vectors Postgres accepts and can compare', async () => {
+  const docs = pg.pgTable('docs', {
+    id: pg.serial('id').primaryKey(),
+    embedding: pg.vector('embedding', { dimensions: 384 }).notNull(),
+    half: pg.halfvec('half', { dimensions: 8 }).notNull(),
+  });
+  await sharedPg.exec(
+    'CREATE EXTENSION vector; CREATE TABLE docs (id SERIAL PRIMARY KEY, embedding vector(384) NOT NULL, half halfvec(8) NOT NULL)',
+  );
+  const plan = createThulir({ schema: { docs } }).createPlan(drizzlePglite({ client: sharedPg }));
+  plan.addMany(docs, 10);
+  await plan.push();
+  const { rows } = await sharedPg.query<{ norm: number; distinct: number }>(
+    'SELECT min(vector_norm(embedding)) AS norm, count(DISTINCT embedding::text)::int AS distinct FROM docs',
+  );
+  expect(rows[0]?.norm).toBeCloseTo(1, 3);
+  expect(rows[0]?.distinct).toBe(10);
 });

@@ -115,6 +115,7 @@ export const orgGeoDataset = defineDataset({
 ```
 
 - All columns on a row bound to the same dataset pick from the exact same record deterministically.
+- Adding or reordering records leaves most rows on the record they had: going from 10 to 11 records moves about 1 in 11 rows, all to the new record. List a record twice to make it twice as likely.
 - Explicit overrides automatically filter the dataset — passing `{ countryCode: 'US' }` constrains `city` and `timezone` to real US cities.
 - Need a large dataset or external library (like `country-state-city`)? Pass `records: async () => ...` (cached once per run) or `pick: (constraints, prng) => ...` instead of a static array.
 

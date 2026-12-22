@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { serial as mysqlSerial, mysqlTable } from 'drizzle-orm/mysql-core';
 import {
   boolean,
+  halfvec,
   jsonb,
   numeric,
   check as pgCheck,
@@ -17,6 +18,7 @@ import {
   unique as pgUnique,
   varchar as pgVarchar,
   uuid,
+  vector,
 } from 'drizzle-orm/pg-core';
 import {
   check as sqliteCheck,
@@ -156,6 +158,23 @@ describe('extractDrizzleSchema', () => {
     expect([...schema.tables.keys()]).toEqual(['auth.users', 'users']);
     expect(schema.tables.get('auth.users')?.baseName).toBe('users');
     expect(schema.tables.get('users')?.columns[1]?.foreignKey?.targetTable).toBe('auth.users');
+  });
+
+  it('extracts pgvector columns with their dimensions', () => {
+    const custom = pgCustomType<{ data: number[] }>({ dataType: () => 'vector(4)' });
+    const docs = pgTable('docs', {
+      embedding: vector('embedding', { dimensions: 1536 }).notNull(),
+      half: halfvec('half', { dimensions: 8 }).notNull(),
+      custom: custom('custom').notNull(),
+      history: vector('history', { dimensions: 3 }).array().notNull(),
+    });
+    const { schema } = extractDrizzleSchema({ docs });
+    expect(schema.tables.get('docs')?.columns.map((c) => c.dataType)).toEqual([
+      { kind: 'vector', dimensions: 1536 },
+      { kind: 'vector', dimensions: 8 },
+      { kind: 'vector', dimensions: 4 },
+      { kind: 'array', element: { kind: 'vector', dimensions: 3 } },
+    ]);
   });
 
   it('extracts array columns with their element type', () => {
