@@ -14,6 +14,8 @@ export interface PendingLink {
   readonly seed: number;
   /** Prefer a parent that no other row uses in this column. */
   readonly distinct: boolean;
+  /** Leave the column null when no parent agrees with the row's other links. */
+  readonly optional?: boolean;
 }
 
 export interface LinkRowsInput {
@@ -465,10 +467,11 @@ export function linkRows(input: LinkRowsInput): void {
     claimed: Set<string>,
   ): void {
     // The most specific parent first: a message decides the chat, a chat does not decide the message
-    const links = [...open].sort(
+    const ranked = [...open].sort(
       (a, b) => (tableRank.get(b.targetTable) ?? 0) - (tableRank.get(a.targetTable) ?? 0),
     );
-    const edges =
+    const links = ranked.filter((l) => !l.optional);
+    let edges =
       chooseParents(row, table, links, claimed, { agree: true, unique: true }) ??
       createMatchingParent(row, table, links, claimed) ??
       chooseParents(row, table, links, claimed, { agree: false, unique: true }) ??
@@ -480,10 +483,15 @@ export function linkRows(input: LinkRowsInput): void {
       );
     }
     const target = edgesOf(row.rowId);
+    for (const link of ranked) {
+      if (!link.optional) continue;
+      target.splice(0, target.length, ...edges);
+      edges = chooseParents(row, table, [link], claimed, { agree: true, unique: true }) ?? edges;
+    }
     target.splice(0, target.length, ...edges);
     pending.delete(row.rowId);
     for (const key of describeKeys(row, table, edges)) claimed.add(key);
-    for (const { column } of links) {
+    for (const { column } of ranked) {
       const parent = edges.find((e) => e.fkColumn === column.propertyName);
       if (!parent) continue;
       const usedKey = `${table.name}.${column.propertyName}`;

@@ -1462,6 +1462,7 @@ class GraphResolutionEngine {
         findFirst(this.varyUniqueKeys(uniqueKeys, original, free, fresh), (row) => {
           return passesChecks(row) && isFree(row);
         }) ??
+        this.repairBoth(this.varyUniqueKeys(uniqueKeys, original, free, fresh), solve, isFree) ??
         findFirst(solve(original), () => true) ??
         original;
     }
@@ -1477,6 +1478,21 @@ class GraphResolutionEngine {
       const rowValues = this.valuesByRowId.get(rowSpec.rowId);
       if (rowValues) rowValues[column.propertyName] = value;
     }
+  }
+
+  /** For rows that break a CHECK and a unique key at once: varies the key, then solves the checks. */
+  private repairBoth(
+    varied: Iterable<ReadonlyMap<string, unknown>>,
+    solve: (row: ReadonlyMap<string, unknown>) => Iterable<ReadonlyMap<string, unknown>>,
+    isFree: (row: ReadonlyMap<string, unknown>) => boolean,
+  ): ReadonlyMap<string, unknown> | undefined {
+    let attempts = 0;
+    for (const row of varied) {
+      const solved = findFirst(solve(row), () => true);
+      if (solved && isFree(solved)) return solved;
+      if (++attempts >= 16) return undefined;
+    }
+    return undefined;
   }
 
   /** Undefined for null, because nulls never collide in a unique key. */

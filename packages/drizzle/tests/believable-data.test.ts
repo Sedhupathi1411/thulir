@@ -260,6 +260,31 @@ describe('links Thulir chooses', () => {
   });
 });
 
+it('fillRemaining leaves an optional link empty rather than crossing organizations', async () => {
+  const boards = pgTable('boards', {
+    id: id(),
+    orgId: orgId(),
+    projectId: uuid('project_id').references(() => projects.id),
+    reviewerId: uuid('reviewer_id').references(() => users.id),
+  });
+  const plan = createThulir({ schema: { orgs, users, projects, boards } }).createPlan(undefined, {
+    seed: 'optional',
+  });
+  plan.addMany(orgs, 6);
+  const u = plan.addMany(users, 6);
+  const p = plan.addMany(projects, 6);
+  plan.fillRemaining({ count: 3 });
+  const result = await plan.push({ dryRun: true, showSamples: true });
+  const user = byId(result.get(u) as Rows);
+  const project = byId(result.get(p) as Rows);
+  const samples = result.summary.tables.find((t) => t.tableName === 'boards')?.samples as Rows;
+  expect(samples).toHaveLength(3);
+  for (const board of samples) {
+    expect(project.get(board.projectId)?.orgId ?? board.orgId).toBe(board.orgId);
+    expect(user.get(board.reviewerId)?.orgId ?? board.orgId).toBe(board.orgId);
+  }
+});
+
 describe('dates and values', () => {
   it('create children after their parents', async () => {
     const plan = thulir.createPlan(undefined, { seed: 'dates' });

@@ -35,6 +35,8 @@ export interface PickFromRef<out TRow = unknown> {
    * the whole plan is known, together with the row's other links.
    */
   readonly auto?: boolean;
+  /** Internal: with `auto`, stay null when no parent agrees with the row's other links. */
+  readonly optional?: boolean;
 }
 
 export type FieldValueOrRef<

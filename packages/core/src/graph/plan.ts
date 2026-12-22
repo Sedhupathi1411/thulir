@@ -684,6 +684,9 @@ export function synthesizeAutoParents(
                 tableName: col.foreignKey.targetTable,
               },
               auto: true,
+              ...(col.nullable && !table.checks?.some((c) => c.includes(col.name))
+                ? { optional: true }
+                : {}),
               ...(col.unique || inCompositeUnique ? { distinct: true } : {}),
             };
             boundCols.add(col.propertyName);
@@ -1351,6 +1354,7 @@ export function expandPlan(
           column: col,
           targetTable: getRowSourceTableName(value.source) as string,
           distinct: Boolean(col.unique || value.distinct),
+          optional: value.optional === true,
           seed: deriveCellSeed({
             rootSeed: graph.rootSeed,
             rowPath,

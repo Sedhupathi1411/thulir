@@ -249,7 +249,7 @@ plan.addMany(schema.tasks, 200); // the assignee is a user of the task's own org
 - **`userId` and `ownerId` agree too**, so an attachment belongs to the owner of its post. The exceptions are tables where people act on each other's records, such as comments, likes, reviews and members. Thulir recognises those by name, or by a unique key such as `(userId, postId)`.
 - **Children are created after their parents**, when Thulir generates both dates.
 
-A link you set yourself is never changed. If nothing fits, such as an organization without any users, Thulir uses a parent that does not match rather than failing, so create users inside the `forEach` when that matters. Optional foreign keys stay `null` unless you set them or use `fillRemaining`.
+A link you set yourself is never changed. If nothing fits, such as an organization without any users, Thulir uses a parent that does not match rather than failing, so create users inside the `forEach` when that matters. Optional foreign keys stay `null` unless you set them or use `fillRemaining`, which leaves one `null` when no parent fits.
 
 If Thulir guesses wrong, set the link: `plan.add(schema.tasks, { assigneeId: user })`.
 
