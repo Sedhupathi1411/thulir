@@ -3,8 +3,7 @@ import llmstxt from 'vitepress-plugin-llms';
 
 export default defineConfig({
   title: 'Thulir (துளிர்)',
-  description:
-    'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
+  description: 'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
   cleanUrls: true,
   lastUpdated: true,
 
@@ -26,8 +25,7 @@ export default defineConfig({
       'meta',
       {
         property: 'og:description',
-        content:
-          'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
+        content: 'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
       },
     ],
   ],
