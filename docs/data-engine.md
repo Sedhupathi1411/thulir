@@ -32,6 +32,16 @@ When no override, factory, matcher, or dataset claims a column, `resolveBuiltinR
 
 ---
 
+### Constraints
+
+Thulir reads your constraints from the Drizzle schema and generates rows the database accepts:
+
+- **CHECK constraints**: comparisons, `IN`, `BETWEEN`, `LIKE`, regular expressions, `IS NULL`, `CASE`, and common functions such as `length()`, `lower()` and `num_nonnulls()`. If a check says a row belongs to a user *or* an organization, Thulir links one of them.
+- **Unique keys** over one or several columns.
+- **Sizes**: `varchar(n)`, `numeric(p, s)`, and keys that are referenced by a shorter column.
+
+Thulir only changes values it generated itself. If a value you set breaks a constraint, the database reports it. Some checks use SQL that Thulir cannot evaluate, such as JSON operators; set those columns in a factory. Triggers, and constraints that exist only in the database and not in your Drizzle schema, are not visible to Thulir.
+
 ## 3. Decoupled Phase A (Cell DAG) vs. Phase B (SQL Write Order)
 
 Because `plan.push()` expands the entire plan in memory before issuing SQL, **cell generation order is decoupled from SQL insertion order**:

@@ -1,5 +1,5 @@
 import type { Faker } from '@faker-js/faker';
-import type { ColumnMeta, TableMeta } from '../../schema/types.ts';
+import type { ColumnDataType, ColumnMeta, TableMeta } from '../../schema/types.ts';
 
 export function normalizeIdentifierTokens(raw: string): readonly string[] {
   const spaced = raw
@@ -210,6 +210,19 @@ export function dateOnOrAfter(base: Date, now: Date, faker: Faker, strictlyAfter
     max: 30 * 86_400_000,
   });
   return new Date(baseMs + delta);
+}
+
+/** Bounds of a decimal column: its CHECK constraints and the largest value `numeric(p, s)` holds. */
+export function decimalBounds(dataType: Extract<ColumnDataType, { kind: 'decimal' }>): {
+  readonly min: number;
+  readonly max: number;
+} {
+  const { precision, scale = 0, min, max } = dataType;
+  const limit =
+    precision === undefined
+      ? Number.POSITIVE_INFINITY
+      : Number((10 ** (precision - scale) - 10 ** -scale).toFixed(Math.max(0, scale)));
+  return { min: Math.max(min ?? -limit, -limit), max: Math.min(max ?? limit, limit) };
 }
 
 /**

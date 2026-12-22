@@ -55,6 +55,8 @@ interface DirectedFkEdge {
   readonly column: string;
   readonly propertyName: string;
   readonly nullable: boolean;
+  /** A NOT NULL column of a composite key that another, nullable column can switch off. */
+  readonly required?: boolean;
 }
 
 function findCyclePath(
@@ -110,6 +112,11 @@ function findCyclePath(
   }
 
   return nodes;
+}
+
+function isInCheck(schema: SchemaMeta, edge: DirectedFkEdge): boolean {
+  const checks = schema.tables.get(edge.child)?.checks ?? [];
+  return checks.some((check) => check.split(/\W+/).includes(edge.column));
 }
 
 export function topologicalSort(
@@ -178,6 +185,8 @@ export function topologicalSort(
         for (const colName of cfk.columns) {
           const col = table.columns.find((c) => c.name === colName || c.propertyName === colName);
           selfReferences.push({ table: name, column: colName, nullable: anyNullable });
+          // One null column switches the whole key off, so never null the NOT NULL ones
+          if (anyNullable && !col?.nullable) continue;
           deferredFkEdges.push({
             table: name,
             column: col?.name ?? colName,
@@ -203,6 +212,7 @@ export function topologicalSort(
             column: col?.name ?? colName,
             propertyName: col?.propertyName ?? colName,
             nullable: anyNullable,
+            required: !col?.nullable,
           });
         }
       }
@@ -259,6 +269,8 @@ export function topologicalSort(
       .filter((e) => e.nullable)
       .sort(
         (a, b) =>
+          // The column stays null until both rows exist, which a CHECK on it may forbid
+          Number(isInCheck(schema, a)) - Number(isInCheck(schema, b)) ||
           a.child.localeCompare(b.child) ||
           a.column.localeCompare(b.column) ||
           a.parent.localeCompare(b.parent),
@@ -270,6 +282,7 @@ export function topologicalSort(
       for (const edge of nullableCandidates) {
         if (edge.child === chosen.child && edge.parent === chosen.parent) {
           removedEdges.add(edge);
+          if (edge.required) continue;
           deferredFkEdges.push({
             table: edge.child,
             column: edge.column,

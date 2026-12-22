@@ -1,6 +1,6 @@
 import type { ColumnDataType } from '../../schema/types.ts';
 import type { InferContext } from './types.ts';
-import { clampString, fitNumericRange } from './utils.ts';
+import { clampString, decimalBounds, fitNumericRange } from './utils.ts';
 
 export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext): unknown {
   const { faker, now, attempt } = ctx;
@@ -21,7 +21,8 @@ export function generateSqlFallback(dataType: ColumnDataType, ctx: InferContext)
     }
     case 'decimal': {
       const scale = dataType.scale ?? 2;
-      const range = fitNumericRange({ min: 1, max: 10_000 }, dataType.min, dataType.max);
+      const bounds = decimalBounds(dataType);
+      const range = fitNumericRange({ min: 1, max: 10_000 }, bounds.min, bounds.max);
       const val = faker.number.float({ ...range, fractionDigits: scale });
       return dataType.asString ? val.toFixed(scale) : val;
     }

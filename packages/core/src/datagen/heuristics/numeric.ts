@@ -1,6 +1,6 @@
 import type { ColumnDataType } from '../../schema/types.ts';
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
-import { fitNumericRange, matchesExactOrSuffix, matchesPrefix } from './utils.ts';
+import { decimalBounds, fitNumericRange, matchesExactOrSuffix, matchesPrefix } from './utils.ts';
 
 type NumericDataType = Extract<ColumnDataType, { kind: 'integer' | 'decimal' }>;
 
@@ -83,7 +83,8 @@ function decimalRange(
   min: number,
   max: number,
 ): { readonly min: number; readonly max: number } {
-  return fitNumericRange({ min, max }, dataType.min, dataType.max);
+  const bounds = decimalBounds(dataType);
+  return fitNumericRange({ min, max }, bounds.min, bounds.max);
 }
 
 function formatDecimalValue(

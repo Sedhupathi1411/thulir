@@ -3,6 +3,7 @@ import type { ColumnMeta, TableMeta } from '../schema/types.ts';
 export interface UniqueTracker {
   /** Returns true if the value(s) have not yet been claimed for this constraint key. */
   tryClaim(constraintKey: string, valueKey: string): boolean;
+  isClaimed(constraintKey: string, valueKey: string): boolean;
   reset(): void;
 }
 
@@ -22,13 +23,16 @@ export function createUniqueTracker(): UniqueTracker {
       values.add(valueKey);
       return true;
     },
+    isClaimed(constraintKey: string, valueKey: string): boolean {
+      return claimed.get(constraintKey)?.has(valueKey) ?? false;
+    },
     reset(): void {
       claimed.clear();
     },
   };
 }
 
-function serializeUniqueValue(value: unknown): string {
+export function serializeUniqueValue(value: unknown): string {
   if (value === null) return 'null';
   if (value === undefined) return 'undefined';
   if (value instanceof Date) return `date:${value.toISOString()}`;
@@ -59,6 +63,6 @@ export async function generateUniqueValue(
   }
 
   throw new Error(
-    `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts`,
+    `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts. It may allow fewer different values than the rows you asked for.`,
   );
 }

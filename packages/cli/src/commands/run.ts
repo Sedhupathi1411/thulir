@@ -35,6 +35,14 @@ export function formatSeedSummary(summary: SeedSummary, label: string): string {
     }
   }
 
+  const repeated = summary.tables.filter((t) => t.duplicatesOnRerun).map((t) => t.tableName);
+  if (repeated.length > 0) {
+    lines.push(
+      `Running this again adds the same rows again to: ${repeated.join(', ')}. ` +
+        'Give these tables a unique column, or set matchBy in their factory, so Thulir can recognise its rows.',
+    );
+  }
+
   return lines.join('\n');
 }
 

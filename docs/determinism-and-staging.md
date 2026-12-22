@@ -72,6 +72,8 @@ Rotate generated values intentionally at any granularity without touching other 
 | `'skipExisting'` | Inserts with `ON CONFLICT DO NOTHING`, hydrates skipped rows via `adapter.findExisting`, and links child FKs to the hydrated DB rows without overwriting existing edits | Long-lived staging / shared QA databases |
 | `'append'`       | Inserts new rows without clearing existing data                                                                                                                         | Additive load generation                 |
 
+After a reset, `serial`, identity and `AUTOINCREMENT` ids start again from their first value, so ids and links are the same every time. On Postgres this needs a database user that owns the tables; for other users, ids keep counting up.
+
 `'reset'` clears every table in the schema and checks which database it is about to clear first — see [Which Database Will This Clear?](./cli.md#which-database-will-this-clear).
 
 If a reset fails, Postgres, libSQL, `better-sqlite3` and `bun:sqlite` roll back to the previous data. D1, Durable Objects and Neon HTTP have no interactive transactions, so a failed reset there can leave tables empty or partly seeded. Thulir's error says so; fix the cause and run it again.
@@ -84,5 +86,13 @@ When a row already exists in staging (even if someone manually edited its `name`
 2. Single-column `UNIQUE` constraints (e.g. `organizations.slug`)
 3. Composite `UNIQUE` constraints
 4. Primary key column(s)
+
+Thulir can only recognise a row it can identify. A table with nothing but an auto-increment id gets the same rows **again** on every run, and `thulir run` names those tables when it finishes. Give such a table a unique column, or set `matchBy` in its factory:
+
+```typescript
+export const activityFactory = defineFactory(activityLogs, {
+  matchBy: activityLogs.eventKey,
+});
+```
 
 Child rows (e.g. new `orders` or `org_memberships`) automatically receive the hydrated staging row's real PK, and `SeedSummary` reports exact `inserted`, `upserted`, and `skipped` counts per table.

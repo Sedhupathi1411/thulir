@@ -12,10 +12,12 @@ import {
   and,
   eq,
   getTableColumns,
+  getTableName,
   or,
   sql,
   type Table,
 } from 'drizzle-orm';
+import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import {
   type DrizzleSchemaInput,
   type ExtractedDrizzleSchema,
@@ -49,6 +51,7 @@ interface DrizzleLikeDb {
   delete(table: Table): DrizzleLikeQuery;
   select(): DrizzleLikeQuery;
   run?: (query: unknown) => unknown;
+  execute?: (query: unknown) => unknown;
   transaction?: <T>(fn: (tx: DrizzleLikeDb) => Promise<T>) => Promise<T>;
   rollback?: () => never;
 }
@@ -139,6 +142,71 @@ export const NON_ASYNC_TX_SESSIONS: ReadonlySet<string> = new Set([
   'NeonHttpSession',
   'PgRemoteSession',
 ]);
+
+/**
+ * Deleting rows does not restart `serial`, identity or AUTOINCREMENT counters, so ids would differ
+ * after every reset. Everything here is undone if the reset rolls back, unlike Postgres `setval`,
+ * which would leave the counter below ids that are back in the table.
+ */
+async function restartIds(
+  db: DrizzleLikeDb,
+  extracted: ExtractedDrizzleSchema,
+  tableNames: readonly string[],
+): Promise<void> {
+  const literals: string[] = [];
+  for (const name of tableNames) {
+    const table = extracted.tablesByName.get(name);
+    if (!table || !extracted.schema.tables.get(name)?.columns.some((c) => c.autoIncrement)) {
+      continue;
+    }
+    const tableName =
+      extracted.dialect === 'sqlite'
+        ? getTableName(table)
+        : [getTableConfig(table as PgTable).schema, getTableName(table)]
+            .filter((part): part is string => Boolean(part))
+            .map((part) => `"${part.replace(/"/g, '""')}"`)
+            .join('.');
+    literals.push(`'${tableName.replace(/'/g, "''")}'`);
+  }
+  if (literals.length === 0) return;
+
+  if (extracted.dialect === 'sqlite') {
+    try {
+      await db.run?.(sql.raw(`DELETE FROM sqlite_sequence WHERE name IN (${literals.join(', ')})`));
+    } catch (err) {
+      // SQLite only creates this table once a table uses AUTOINCREMENT
+      if (!mentionsMissingSequenceTable(err)) throw err;
+    }
+    return;
+  }
+
+  // Only the owner of a sequence may restart it. Without that right, ids keep counting up.
+  await db.execute?.(
+    sql.raw(`DO $thulir$
+DECLARE seq regclass;
+BEGIN
+  FOR seq IN
+    SELECT DISTINCT s.oid::regclass
+    FROM pg_class s
+    JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass
+      AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+    WHERE s.relkind = 'S' AND pg_has_role(s.relowner, 'USAGE')
+      AND d.refobjid IN (SELECT to_regclass(t) FROM unnest(ARRAY[${literals.join(', ')}]) AS t)
+  LOOP
+    EXECUTE format('ALTER SEQUENCE %s RESTART', seq);
+  END LOOP;
+END $thulir$`),
+  );
+}
+
+function mentionsMissingSequenceTable(err: unknown): boolean {
+  let current: unknown = err;
+  while (current instanceof Error) {
+    if (/no such table: (main\.)?sqlite_sequence/i.test(current.message)) return true;
+    current = current.cause;
+  }
+  return false;
+}
 
 function supportsAsyncTransaction(drizzleDb: DrizzleLikeDb | undefined): boolean {
   if (!drizzleDb || typeof drizzleDb.transaction !== 'function') {
@@ -250,6 +318,8 @@ export function createDrizzleAdapterFromExtracted(
         if (!table) continue;
         await drizzleDb.delete(table);
       }
+
+      await restartIds(drizzleDb, extracted, reverseTableOrder);
     },
 
     async insertBatch(options: InsertBatchOptions): Promise<readonly Record<string, unknown>[]> {

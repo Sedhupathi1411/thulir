@@ -304,6 +304,10 @@ function mapCustomSqlType(
     return undefined;
   }
   if (!sqlType) return undefined;
+  // A customType only says its size in the SQL type: `varchar(24)`, `numeric(4, 3)`
+  const [size, scale] = (/\((\d+)(?:\s*,\s*(\d+))?\)/.exec(sqlType)?.slice(1) ?? []).map((n) =>
+    n === undefined ? undefined : Number(n),
+  );
 
   if (/^(bytea|blob|varbinary|binary)\b/i.test(sqlType)) {
     return { kind: 'binary' };
@@ -319,7 +323,7 @@ function mapCustomSqlType(
     return { kind: 'boolean' };
   }
   if (/^(text|citext|varchar|character\s+varying|char)\b/i.test(sqlType)) {
-    return { kind: 'string', maxLength: col.length };
+    return { kind: 'string', maxLength: col.length ?? size };
   }
   if (/^(tinyint|smallint|mediumint|int2|int4|int8|integer|int|bigint)\b/i.test(sqlType)) {
     return {
@@ -332,8 +336,8 @@ function mapCustomSqlType(
   if (/^(numeric|decimal|real|double|float)/i.test(sqlType)) {
     return {
       kind: 'decimal',
-      precision: col.precision,
-      scale: col.scale,
+      precision: col.precision ?? size,
+      scale: col.scale ?? scale,
       ...resolveNumericBoundsForKind(bounds, 'decimal'),
     };
   }
@@ -466,6 +470,40 @@ function isAutoIncrementColumn(col: RawDrizzleColumn): boolean {
   );
 }
 
+/**
+ * `documents.id varchar(255)` referenced by a `varchar(30)` column may only hold 30 characters in
+ * practice, so the generated key has to fit the shortest column that points at it.
+ */
+function shortenReferencedKeys(tables: Map<string, TableMeta>): void {
+  const maxLengthOf = (col: ColumnMeta | undefined): number =>
+    col?.dataType.kind === 'string'
+      ? (col.dataType.maxLength ?? Number.POSITIVE_INFINITY)
+      : Number.POSITIVE_INFINITY;
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const table of tables.values()) {
+      for (const col of table.columns) {
+        const target = col.foreignKey && tables.get(col.foreignKey.targetTable);
+        const key = target?.columns.find((c) => c.name === col.foreignKey?.targetColumn);
+        if (!target || key?.dataType.kind !== 'string' || maxLengthOf(col) >= maxLengthOf(key)) {
+          continue;
+        }
+        const shorter: ColumnMeta = {
+          ...key,
+          dataType: { kind: 'string', maxLength: maxLengthOf(col) },
+        };
+        tables.set(target.name, {
+          ...target,
+          columns: target.columns.map((c) => (c === key ? shorter : c)),
+        });
+        changed = true;
+      }
+    }
+  }
+}
+
 export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): ExtractedDrizzleSchema {
   const tablesByName = new Map<string, Table>();
   let detectedDialect: DrizzleDialect | undefined;
@@ -539,6 +577,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
     // Unique constraints & unique indexes
     const singleUniqueSqlCols = new Set<string>();
     const compositeUniqueKeys: (readonly string[])[] = [];
+    const expressionUniqueKeys: (readonly string[])[] = [];
 
     const recordUniqueColumns = (colNames: readonly string[]): void => {
       if (colNames.length === 1 && colNames[0]) {
@@ -558,10 +597,15 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
         .map((c) => c.name);
       if (colNames.length === idx.config.columns.length) {
         recordUniqueColumns(colNames);
+      } else if (colNames.length > 0) {
+        expressionUniqueKeys.push(colNames);
       }
     }
 
     const checkHints = extractCheckHints(config.checks);
+    const checks = (config.checks ?? [])
+      .map((check) => serializeDrizzleSqlChunks(check.value?.queryChunks).trim())
+      .filter(Boolean);
 
     const columns: ColumnMeta[] = config.columns.map((rawCol) => {
       const col = rawCol as unknown as RawDrizzleColumn;
@@ -585,7 +629,8 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
           checkHints.numericBounds.get(col.name),
           checkHints.jsonShapes.get(col.name),
         ),
-        nullable: !col.notNull && !primaryKey,
+        // The database makes every primary key column NOT NULL, also without `.notNull()`
+        nullable: !col.notNull && !primaryKey && !compositePrimaryKey?.includes(col.name),
         primaryKey,
         unique,
         autoIncrement: isAutoIncrementColumn(col),
@@ -602,10 +647,13 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       columns,
       ...(compositePrimaryKey ? { compositePrimaryKey } : {}),
       ...(compositeUniqueKeys.length > 0 ? { compositeUniqueKeys } : {}),
+      ...(expressionUniqueKeys.length > 0 ? { expressionUniqueKeys } : {}),
       ...(compositeForeignKeys.length > 0 ? { compositeForeignKeys } : {}),
+      ...(checks.length > 0 ? { checks } : {}),
     });
   }
 
+  shortenReferencedKeys(tablesMeta);
   const schema: SchemaMeta = { tables: tablesMeta };
   return { dialect: detectedDialect, schema, tablesByName };
 }

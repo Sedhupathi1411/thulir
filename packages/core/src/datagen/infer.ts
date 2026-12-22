@@ -277,7 +277,16 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
   }
 
   if (column.dataType.kind === 'array') {
-    const arrayRule = resolveArrayRule(input, column.dataType.element);
+    const { element } = column.dataType;
+    const arrayRule = resolveArrayRule(input, element);
+    if (arrayRule && element.kind === 'string' && element.maxLength !== undefined) {
+      const { maxLength } = element;
+      return {
+        ...arrayRule,
+        generate: (ctx) =>
+          (arrayRule.generate(ctx) as string[]).map((item) => clampString(item, maxLength)),
+      };
+    }
     if (arrayRule) return arrayRule;
   }
 
@@ -328,6 +337,15 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       source: 'heuristic',
       reason: `SQL default (${JSON.stringify(literalDefault)})`,
       generate: () => literalDefault,
+    };
+  }
+
+  if (column.dataType.kind === 'unknown' && column.nullable) {
+    return {
+      confidence: 'low',
+      source: 'sql_fallback',
+      reason: `${column.dataType.nativeType} is not a type Thulir can generate`,
+      generate: () => null,
     };
   }
 

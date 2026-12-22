@@ -40,6 +40,11 @@ export interface TableSeedSummary {
   readonly inserted: number;
   readonly upserted: number;
   readonly skipped: number;
+  /**
+   * Set by `skipExisting` when nothing identifies this table's rows (no unique column and no
+   * `matchBy`), so running again inserts them again.
+   */
+  readonly duplicatesOnRerun?: true;
   readonly samples?: readonly Record<string, unknown>[];
 }
 
@@ -147,6 +152,15 @@ function buildRowKeySignature(
     parts.push(`${prop}=${serializeKeyPart(val)}`);
   }
   return parts.length > 0 ? parts.join('|') : undefined;
+}
+
+/** Whether the database itself rejects a second copy of a generated row. */
+function hasUniqueKey(table: TableMeta): boolean {
+  return (
+    (table.compositePrimaryKey?.length ?? 0) > 0 ||
+    (table.compositeUniqueKeys?.length ?? 0) > 0 ||
+    table.columns.some((c) => (c.unique || c.primaryKey) && !c.autoIncrement)
+  );
 }
 
 function collectCandidateMatchColumnSets(
@@ -516,8 +530,59 @@ export async function executePlan(
           }
         }
 
+        // Uses the stored rows as they are, without overwriting edits made since
+        const useExistingRows = async (
+          items: Set<PreparedRowItem>,
+          keyCols: readonly string[],
+        ): Promise<void> => {
+          const queryItems: {
+            item: PreparedRowItem;
+            sig: string;
+            keyObj: Record<string, unknown>;
+          }[] = [];
+          for (const item of items) {
+            const sig = buildRowKeySignature(table, item.values, keyCols);
+            if (!sig) continue;
+            const keyObj: Record<string, unknown> = {};
+            for (const colProp of keyCols) {
+              keyObj[colProp] = readRowValue(table, item.values, colProp);
+            }
+            queryItems.push({ item, sig, keyObj });
+          }
+          if (queryItems.length === 0) return;
+
+          const existingRows = await txAdapter.findExisting({
+            tableName: batch.tableName,
+            matchColumns: keyCols,
+            keys: queryItems.map((q) => q.keyObj),
+          });
+          const existingBySig = new Map<string, Record<string, unknown>>();
+          for (const existing of existingRows) {
+            const sig = buildRowKeySignature(table, existing, keyCols);
+            if (sig) existingBySig.set(sig, existing);
+          }
+          for (const { item, sig } of queryItems) {
+            const existing = existingBySig.get(sig);
+            if (!existing) continue;
+            materializedByRowId.set(item.spec.rowId, existing);
+            skippedRowIds.add(item.spec.rowId);
+            items.delete(item);
+            skipped++;
+            if (options?.showSamples && samples.length < 3) samples.push(existing);
+          }
+        };
+
+        const isSkipMode = options?.mode === 'skipExisting';
+        const matchBy = insertItems[0]?.spec.factory?.matchBy ?? [];
+        const isProtectedByDb = hasUniqueKey(table);
+        if (isSkipMode && !isProtectedByDb && matchBy.length > 0) {
+          // ON CONFLICT cannot see duplicates here, so look for the rows before inserting
+          const candidates = new Set(insertItems);
+          await useExistingRows(candidates, normalizeColumnPropNames(table, matchBy));
+          insertItems.splice(0, insertItems.length, ...candidates);
+        }
+
         if (insertItems.length > 0) {
-          const isSkipMode = options?.mode === 'skipExisting';
           const returned = await txAdapter.insertBatch({
             tableName: batch.tableName,
             rows: insertItems.map((i) => i.values),
@@ -565,49 +630,7 @@ export async function executePlan(
               }
             }
 
-            // Hydrate all skipped rows from the database without overwriting existing edits
-            for (const keyCols of candidateKeySets) {
-              if (unmatchedItems.size === 0) break;
-              const queryItems: {
-                item: PreparedRowItem;
-                sig: string;
-                keyObj: Record<string, unknown>;
-              }[] = [];
-              for (const item of unmatchedItems) {
-                const sig = buildRowKeySignature(table, item.values, keyCols);
-                if (!sig) continue;
-                const keyObj: Record<string, unknown> = {};
-                for (const colProp of keyCols) {
-                  keyObj[colProp] = readRowValue(table, item.values, colProp);
-                }
-                queryItems.push({ item, sig, keyObj });
-              }
-              if (queryItems.length === 0) continue;
-
-              const existingRows = await txAdapter.findExisting({
-                tableName: batch.tableName,
-                matchColumns: keyCols,
-                keys: queryItems.map((q) => q.keyObj),
-              });
-              const existingBySig = new Map<string, Record<string, unknown>>();
-              for (const existing of existingRows) {
-                const sig = buildRowKeySignature(table, existing, keyCols);
-                if (sig) existingBySig.set(sig, existing);
-              }
-
-              for (const { item, sig } of queryItems) {
-                const existing = existingBySig.get(sig);
-                if (existing) {
-                  materializedByRowId.set(item.spec.rowId, existing);
-                  skippedRowIds.add(item.spec.rowId);
-                  unmatchedItems.delete(item);
-                  skipped++;
-                  if (options?.showSamples && samples.length < 3) {
-                    samples.push(existing);
-                  }
-                }
-              }
-            }
+            for (const keyCols of candidateKeySets) await useExistingRows(unmatchedItems, keyCols);
 
             // Fallback if any skipped row couldn't be matched (e.g. non-indexed unique)
             for (const item of unmatchedItems) {
@@ -623,6 +646,9 @@ export async function executePlan(
           inserted,
           upserted,
           skipped,
+          ...(isSkipMode && inserted > 0 && !isProtectedByDb && matchBy.length === 0
+            ? { duplicatesOnRerun: true as const }
+            : {}),
           ...(options?.showSamples ? { samples } : {}),
         });
       }

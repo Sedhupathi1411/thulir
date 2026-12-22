@@ -1,4 +1,6 @@
 import type { Faker } from '@faker-js/faker';
+import { type CheckExpr, columnsInCheck, parseCheck } from '../check/parse.ts';
+import { checkPasses, solveChecks } from '../check/solve.ts';
 import {
   type AnyDataset,
   type DatasetMatch,
@@ -18,7 +20,12 @@ import type {
   SaltedColumnRule,
 } from '../factory/types.ts';
 import type { ExpandedPlan, ExpandedRowSpec } from '../graph/types.ts';
-import type { ColumnMeta, SchemaMeta, TableMeta } from '../schema/types.ts';
+import {
+  type ColumnMeta,
+  isForeignKeyColumn,
+  type SchemaMeta,
+  type TableMeta,
+} from '../schema/types.ts';
 import { deriveCellSeed, deriveDatasetSeed, type SeedValue } from '../seed/hash.ts';
 import {
   createPrng,
@@ -29,8 +36,9 @@ import {
 } from '../seed/prng.ts';
 import { pickStable } from '../seed/stable-pick.ts';
 import { type DatasetEntry, indexDatasetRecords } from './dataset-index.ts';
+import { generateSqlFallback } from './heuristics/fallback.ts';
 import { type InferredColumnRule, resolveBuiltinRule } from './infer.ts';
-import { createUniqueTracker, type UniqueTracker } from './unique.ts';
+import { createUniqueTracker, serializeUniqueValue, type UniqueTracker } from './unique.ts';
 
 export class CellCycleError extends Error {
   readonly cycle: readonly string[];
@@ -116,6 +124,18 @@ interface ResolvedCellStrategy {
   readonly builtin?: InferredColumnRule;
 }
 
+interface RowRules {
+  readonly checks: readonly CheckExpr[];
+  readonly uniqueKeys: readonly (readonly string[])[];
+  /** Every column those rules mention. */
+  readonly columns: readonly ColumnMeta[];
+}
+
+function findFirst<T>(items: Iterable<T>, matches: (item: T) => boolean): T | undefined {
+  for (const item of items) if (matches(item)) return item;
+  return undefined;
+}
+
 class PendingCellSignal {
   readonly rowId: string;
   readonly column: ColumnMeta;
@@ -161,17 +181,6 @@ function isSaltedRule(value: unknown): value is SaltedColumnRule<Record<string, 
 
 function isStaticOverrideValue(value: unknown): boolean {
   return typeof value !== 'function' && !isSaltedRule(value);
-}
-
-function serializeUniqueValue(value: unknown): string {
-  if (value === null) return 'null';
-  if (value === undefined) return 'undefined';
-  if (value instanceof Date) return `date:${value.toISOString()}`;
-  if (typeof value === 'string') return `str:${value}`;
-  if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') {
-    return `${typeof value}:${String(value)}`;
-  }
-  return `json:${JSON.stringify(value)}`;
 }
 
 function resolveFactoryColumnRule(
@@ -340,6 +349,7 @@ class GraphResolutionEngine {
   private readonly idleFakers: ReusableFaker[] = [];
   private readonly builtinRules = new Map<ColumnMeta, InferredColumnRule>();
   private readonly pickedDatasetRecords = new Map<string, Record<string, unknown>>();
+  private readonly rowRules = new Map<TableMeta, RowRules>();
   private readonly rowProxies = new Map<string, Record<string, unknown>>();
 
   private knownMaterializedRows?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
@@ -1153,7 +1163,7 @@ class GraphResolutionEngine {
       }
 
       throw new Error(
-        `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts`,
+        `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts. It may allow fewer different values than the rows you asked for.`,
       );
     } catch (err) {
       // Ensure frame is cleaned up if it's still on the stack (not already popped by PendingCellSignal)
@@ -1293,7 +1303,7 @@ class GraphResolutionEngine {
       }
 
       throw new Error(
-        `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts`,
+        `Failed to generate a unique value for "${table.name}.${column.name}" after ${maxAttempts} attempts. It may allow fewer different values than the rows you asked for.`,
       );
     } catch (err) {
       if (this.resolvingStack[this.resolvingStack.length - 1] === frame) {
@@ -1322,8 +1332,180 @@ class GraphResolutionEngine {
     }
   }
 
+  private getRowRules(table: TableMeta): RowRules {
+    let rules = this.rowRules.get(table);
+    if (!rules) {
+      const checks = (table.checks ?? []).map(parseCheck).filter((c) => c !== undefined);
+      const uniqueKeys = [
+        ...(table.compositeUniqueKeys ?? []),
+        ...(table.expressionUniqueKeys ?? []),
+      ];
+      if (table.compositePrimaryKey) uniqueKeys.push(table.compositePrimaryKey);
+      const names = new Set(uniqueKeys.flat());
+      for (const check of checks) columnsInCheck(check, names);
+      const columns = table.columns.filter((c) => names.has(c.name) || names.has(c.propertyName));
+      rules = { checks, uniqueKeys, columns };
+      this.rowRules.set(table, rules);
+    }
+    return rules;
+  }
+
+  /**
+   * Cells are generated one by one, but CHECK constraints and multi-column unique keys are about the
+   * whole row. When a row breaks one, this changes the values Thulir chose, never the user's.
+   */
+  private async applyRowRules(rowSpec: ExpandedRowSpec, table: TableMeta): Promise<void> {
+    const { checks, uniqueKeys, columns } = this.getRowRules(table);
+    if (columns.length === 0) return;
+
+    const original = new Map<string, unknown>();
+    const free = new Map<string, ColumnMeta>();
+    for (const column of columns) {
+      original.set(column.name, (await this.resolveCellAsync(rowSpec.rowId, column)) ?? null);
+      // Only a real parent row can fill a foreign key
+      const isBuiltin = this.resolveStrategy(rowSpec, table, column).kind === 'builtin';
+      if (isBuiltin && !isForeignKeyColumn(table, column)) {
+        free.set(column.name, column);
+      }
+    }
+
+    const passesChecks = (row: ReadonlyMap<string, unknown>): boolean =>
+      checks.every((check) => checkPasses(check, row) === true);
+    const claimKeys = (row: ReadonlyMap<string, unknown>): readonly [string, string][] => {
+      const claims: [string, string][] = [];
+      for (const column of columns) {
+        const value = row.get(column.name);
+        if (column.unique && value !== null && value !== original.get(column.name)) {
+          claims.push([`${table.name}.${column.name}`, serializeUniqueValue(value)]);
+        }
+      }
+      for (const key of uniqueKeys) {
+        const parts = key.map((name) => this.describeKeyPart(rowSpec, table, name, row));
+        if (parts.every((part) => part !== undefined)) {
+          claims.push([`${table.name}(${key.join(',')})`, parts.join('|')]);
+        }
+      }
+      return claims;
+    };
+    const isFree = (row: ReadonlyMap<string, unknown>): boolean =>
+      claimKeys(row).every(([key, value]) => !this.uniqueTracker.isClaimed(key, value));
+
+    let chosen: ReadonlyMap<string, unknown> = original;
+    if (!passesChecks(original) || !isFree(original)) {
+      const seedFor = (label: string): number =>
+        deriveCellSeed({
+          rootSeed: this.rootSeed,
+          rowPath: `${rowSpec.rowPath}#row`,
+          table: table.name,
+          column: label,
+          tableSalt: rowSpec.factory?.seed,
+        });
+      const fresh = (column: ColumnMeta, attempt: number): unknown =>
+        this.generateFreshValue(
+          rowSpec,
+          table,
+          column,
+          attempt,
+          seedFor(`${column.name}#${attempt}`),
+        );
+      const solve = (row: ReadonlyMap<string, unknown>) =>
+        solveChecks(checks, row, {
+          freeColumn: (name) => free.get(name),
+          fresh,
+          prng: createPrng(seedFor('$checks')),
+        });
+      chosen =
+        findFirst(solve(original), isFree) ??
+        findFirst(this.varyUniqueKeys(uniqueKeys, original, free, fresh), (row) => {
+          return passesChecks(row) && isFree(row);
+        }) ??
+        findFirst(solve(original), () => true) ??
+        original;
+    }
+
+    for (const [key, value] of claimKeys(chosen)) this.uniqueTracker.tryClaim(key, value);
+    for (const [name, column] of free) {
+      const value = chosen.get(name);
+      if (value === original.get(name)) continue;
+      const cellKey = `${rowSpec.rowId}::${column.propertyName}`;
+      this.cellCache.set(cellKey, value);
+      this.taintedCells.delete(cellKey);
+      this.deferredCellsMap.delete(cellKey);
+      const rowValues = this.valuesByRowId.get(rowSpec.rowId);
+      if (rowValues) rowValues[column.propertyName] = value;
+    }
+  }
+
+  /** Undefined for null, because nulls never collide in a unique key. */
+  private describeKeyPart(
+    rowSpec: ExpandedRowSpec,
+    table: TableMeta,
+    name: string,
+    row: ReadonlyMap<string, unknown>,
+  ): string | undefined {
+    const column = table.columns.find((c) => c.name === name || c.propertyName === name);
+    if (!column) return undefined;
+    const edge = this.fkEdgeByRowAndCol.get(`${rowSpec.rowId}::${column.propertyName}`);
+    if (edge) return `row:${edge.toRowId}`;
+    const value = row.get(column.name);
+    return value === null || value === undefined ? undefined : serializeUniqueValue(value);
+  }
+
+  private *varyUniqueKeys(
+    keys: readonly (readonly string[])[],
+    row: ReadonlyMap<string, unknown>,
+    free: ReadonlyMap<string, ColumnMeta>,
+    fresh: (column: ColumnMeta, attempt: number) => unknown,
+  ): Generator<ReadonlyMap<string, unknown>> {
+    for (let attempt = 1; attempt <= MAX_UNIQUE_ATTEMPTS; attempt++) {
+      const next = new Map(row);
+      for (const key of keys) {
+        const column = [...key]
+          .reverse()
+          .map((name) => free.get(name))
+          .find((c) => c !== undefined);
+        if (!column) continue;
+        const variants = column.dataType.kind === 'enum' ? column.dataType.variants : undefined;
+        next.set(
+          column.name,
+          variants ? variants[(attempt - 1) % variants.length] : fresh(column, attempt),
+        );
+      }
+      yield next;
+    }
+  }
+
+  private generateFreshValue(
+    rowSpec: ExpandedRowSpec,
+    table: TableMeta,
+    column: ColumnMeta,
+    attempt: number,
+    seed: number,
+  ): unknown {
+    return this.withFaker(seed, (faker) => {
+      const ctx = {
+        faker,
+        now: new Date(this.now.getTime()),
+        row: this.getRowProxy(rowSpec.rowId),
+        table,
+        column,
+        attempt,
+      };
+      // Late attempts leave the realistic values, which may come from a short list
+      const value =
+        attempt > MAX_UNIQUE_ATTEMPTS / 2 ? null : this.getBuiltinRule(table, column).generate(ctx);
+      return value ?? generateSqlFallback(column.dataType, ctx);
+    });
+  }
+
   async resolveAll(): Promise<ResolvedGraphResult> {
     this.preclaimStaticUniqueOverrides();
+
+    // Before everything else, so derived values are computed from the final ones
+    for (const batch of this.plan.batches) {
+      const table = this.getTableOrThrow(batch.tableName);
+      for (const rowSpec of batch.rows) await this.applyRowRules(rowSpec, table);
+    }
 
     for (const batch of this.plan.batches) {
       const table = this.getTableOrThrow(batch.tableName);
