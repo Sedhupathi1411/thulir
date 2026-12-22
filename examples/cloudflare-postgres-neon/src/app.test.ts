@@ -11,7 +11,11 @@ import {
   withTestPlan,
 } from './seed/index.ts';
 
-const liveNeonUrl = process.env.NEON_DATABASE_URL;
+// Deliberately not NEON_DATABASE_URL: this suite resets the database it connects to
+const liveNeonUrl = process.env.THULIR_NEON_URL;
+if (process.env.THULIR_REQUIRE_LIVE_DB && !liveNeonUrl) {
+  throw new Error('THULIR_NEON_URL is required when THULIR_REQUIRE_LIVE_DB is set');
+}
 const useLocalProxy = process.env.NEON_LOCAL_PROXY === 'true';
 
 /**

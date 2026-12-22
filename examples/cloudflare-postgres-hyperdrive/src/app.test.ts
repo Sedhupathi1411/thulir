@@ -4,7 +4,11 @@ import { organizations, users } from './db/schema.ts';
 import { inspect, runScenario, userFactory, withTestPlan } from './seed/index.ts';
 import { localDevScenario } from './seed/scenario.ts';
 
-const livePgUrl = process.env.THULIR_PG_HYPERDRIVE_URL ?? process.env.DATABASE_URL;
+// Deliberately ignores DATABASE_URL: this suite resets the database it connects to
+const livePgUrl = process.env.THULIR_PG_HYPERDRIVE_URL;
+if (process.env.THULIR_REQUIRE_LIVE_DB && !livePgUrl) {
+  throw new Error('THULIR_PG_HYPERDRIVE_URL is required when THULIR_REQUIRE_LIVE_DB is set');
+}
 
 describe('examples/cloudflare-postgres-hyperdrive', () => {
   it('audits Postgres schema confidence and runs deterministic dry-run without DB', async () => {

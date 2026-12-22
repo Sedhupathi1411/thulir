@@ -18,7 +18,7 @@ pnpm db:up
 pnpm seed:local
 
 # 3. Run live Postgres E2E tests
-DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/thulir_hyperdrive pnpm --dir ../.. test examples/cloudflare-postgres-hyperdrive
+THULIR_PG_HYPERDRIVE_URL=postgres://postgres:postgres@127.0.0.1:5432/thulir_hyperdrive pnpm --dir ../.. test examples/cloudflare-postgres-hyperdrive
 
 # 4. Run Worker locally with Wrangler Hyperdrive localConnectionString
 pnpm dev

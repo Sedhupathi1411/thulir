@@ -15,7 +15,7 @@ Serverless Cloudflare Worker using **`@neondatabase/serverless`** (`drizzle-orm/
 pnpm db:up
 
 # 2. Run live Neon serverless WebSocket Pool E2E tests (via Docker wsproxy -> Postgres 17)
-NEON_DATABASE_URL=postgres://postgres:postgres@postgres:5432/thulir_neon NEON_LOCAL_PROXY=true \
+THULIR_NEON_URL=postgres://postgres:postgres@postgres:5432/thulir_neon NEON_LOCAL_PROXY=true \
   pnpm --dir ../.. test examples/cloudflare-postgres-neon
 
 # 3. Run Worker locally
