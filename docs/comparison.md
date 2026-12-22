@@ -19,7 +19,7 @@ All three can fill a Drizzle database. This page says when each one fits, includ
 | Reads CHECK constraints                   | You handle them  | No                         | Most of them                      |
 | Rows for one test, then rolled back       | You write it     | Not built in               | `withTestPlan`                    |
 | MySQL                                     | Yes              | Yes                        | No                                |
-| Maturity                                  | —                | Official, widely used      | New                               |
+| Maturity                                  | —                | Official                   | New                               |
 
 ## Measured on real schemas
 
