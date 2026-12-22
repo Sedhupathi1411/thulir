@@ -1,12 +1,12 @@
 {
   "name": "thulir",
   "version": "0.0.1",
-  "description": "Deterministic, git-branch-safe database seeding and test factories for TypeScript ORMs.",
+  "description": "Deterministic, git-branch-safe database seeding and test factories for Drizzle ORM on Postgres and SQLite.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "bin": {
     "thulir": "./dist/cli.mjs"
@@ -36,7 +36,7 @@
     "@faker-js/faker": "^9.6.0"
   },
   "peerDependencies": {
-    "drizzle-orm": ">=0.30.0"
+    "drizzle-orm": ">=0.36.4 <1 || ^1.0.0-rc.6"
   },
   "peerDependenciesMeta": {
     "drizzle-orm": {

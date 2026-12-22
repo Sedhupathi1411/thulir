@@ -1,11 +1,5 @@
 import { sql } from 'drizzle-orm';
-import {
-  mysqlEnum,
-  int as mysqlInt,
-  serial as mysqlSerial,
-  mysqlTable,
-  varchar as mysqlVarchar,
-} from 'drizzle-orm/mysql-core';
+import { serial as mysqlSerial, mysqlTable } from 'drizzle-orm/mysql-core';
 import {
   boolean,
   jsonb,
@@ -15,6 +9,7 @@ import {
   pgEnum,
   integer as pgInt,
   primaryKey as pgPk,
+  pgSchema,
   serial as pgSerial,
   pgTable,
   text as pgText,
@@ -146,26 +141,36 @@ describe('extractDrizzleSchema', () => {
     });
   });
 
-  it('extracts MySQL tables with serial, varchar, and mysqlEnum', () => {
-    const items = mysqlTable('items', {
-      id: mysqlSerial('id').primaryKey(),
-      code: mysqlVarchar('code', { length: 32 }).notNull().unique(),
-      qty: mysqlInt('qty').notNull(),
-      kind: mysqlEnum('kind', ['physical', 'digital']).notNull(),
-    });
+  it('rejects MySQL tables with a clear message', () => {
+    const items = mysqlTable('items', { id: mysqlSerial('id').primaryKey() });
+    expect(() => extractDrizzleSchema({ items })).toThrow(/not a Postgres or SQLite table/);
+  });
 
-    const extracted = extractDrizzleSchema({ items });
-    expect(extracted.dialect).toBe('mysql');
-    const meta = extracted.schema.tables.get('items');
-    expect(meta?.columns.find((c) => c.name === 'id')?.autoIncrement).toBe(true);
-    expect(meta?.columns.find((c) => c.name === 'code')?.dataType).toEqual({
-      kind: 'string',
-      maxLength: 32,
+  it('keeps same-named tables in different Postgres schemas apart', () => {
+    const authUsers = pgSchema('auth').table('users', { id: uuid('id').primaryKey() });
+    const users = pgTable('users', {
+      id: uuid('id').primaryKey(),
+      authId: uuid('auth_id').references(() => authUsers.id),
     });
-    expect(meta?.columns.find((c) => c.name === 'kind')?.dataType).toEqual({
-      kind: 'enum',
-      variants: ['physical', 'digital'],
+    const { schema } = extractDrizzleSchema({ authUsers, users });
+    expect([...schema.tables.keys()]).toEqual(['auth.users', 'users']);
+    expect(schema.tables.get('auth.users')?.baseName).toBe('users');
+    expect(schema.tables.get('users')?.columns[1]?.foreignKey?.targetTable).toBe('auth.users');
+  });
+
+  it('extracts array columns with their element type', () => {
+    const mood = pgEnum('mood', ['happy', 'sad']);
+    const posts = pgTable('posts', {
+      tags: pgText('tags').array().notNull(),
+      moods: mood('moods').array().notNull(),
+      scores: pgInt('scores').array().notNull(),
     });
+    const { schema } = extractDrizzleSchema({ posts });
+    expect(schema.tables.get('posts')?.columns.map((c) => c.dataType)).toMatchObject([
+      { kind: 'array', element: { kind: 'string' } },
+      { kind: 'array', element: { kind: 'enum', variants: ['happy', 'sad'] } },
+      { kind: 'array', element: { kind: 'integer' } },
+    ]);
   });
 
   it('extracts SQL check() IN (...) enum constraints while ignoring non-enum checks', () => {
@@ -219,6 +224,8 @@ describe('extractDrizzleSchema', () => {
       kind: 'decimal',
       precision: 5,
       scale: 2,
+      // Drizzle before 0.41 has no number mode, so the column still takes strings
+      ...(invoices.score.dataType === ('string' as string) ? { asString: true } : {}),
     });
   });
 

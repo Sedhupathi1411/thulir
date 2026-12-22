@@ -12,6 +12,7 @@ import {
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { describe, expect, it } from 'vitest';
 import { createThulir, defineFactory } from '../src/index.ts';
+import { DRIZZLE_MAJOR } from './drizzle-version.ts';
 
 const accountStatusEnum = pgEnum('account_status', ['active', 'suspended']);
 
@@ -113,83 +114,89 @@ function createMockPgProxyDb() {
   return { db, executedSql };
 }
 
-describe('PostgreSQL dialect (pgTable: uuid, serial, pgEnum, jsonb, numeric, timestamp)', () => {
-  it('generates deterministic PG values, compiles PG ON CONFLICT excluded syntax, and supports skipExisting hydration', async () => {
-    const { db, executedSql } = createMockPgProxyDb();
+// The mock answers in Drizzle 0.x's wire format; drivers.test.ts covers 1.x on a real engine
+describe.skipIf(DRIZZLE_MAJOR >= 1)(
+  'PostgreSQL dialect (pgTable: uuid, serial, pgEnum, jsonb, numeric, timestamp)',
+  () => {
+    it('generates deterministic PG values, compiles PG ON CONFLICT excluded syntax, and supports skipExisting hydration', async () => {
+      const { db, executedSql } = createMockPgProxyDb();
 
-    const accountFactory = defineFactory(pgAccounts, {
-      matchBy: pgAccounts.email,
-      columns: {
-        status: 'active',
-      },
-    });
-
-    const thulir = createThulir({
-      schema: pgSchema,
-      referenceDate: '2025-01-01T00:00:00.000Z',
-      factories: [accountFactory],
-    });
-
-    const runSeed = async (mode: 'reset' | 'skipExisting') => {
-      const plan = thulir.createPlan(db, { seed: 'pg-v1' });
-      const pro = plan.upsert(
-        pgPlans,
-        {
-          slug: 'pro',
-          name: 'Pro',
-          monthlyPrice: '29.00',
-          features: { seats: 10 },
+      const accountFactory = defineFactory(pgAccounts, {
+        matchBy: pgAccounts.email,
+        columns: {
+          status: 'active',
         },
-        { on: pgPlans.slug },
-      );
-      const acct = plan.add(accountFactory, {
-        planId: pro,
-        firstName: 'Kavya',
-        lastName: 'Menon',
       });
-      const seeded = await plan.push({ mode, target: 'local' });
-      return { seeded, pro, acct };
-    };
 
-    const first = await runSeed('reset');
-    const proRow = first.seeded.get(first.pro);
-    const acctRow = first.seeded.get(first.acct);
-
-    expect(proRow.id).toBe(1);
-    expect(proRow.features).toEqual({ seats: 10 });
-    expect(acctRow.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-    expect(acctRow.planId).toBe(1);
-    expect(acctRow.email).toMatch(/^kavya\.menon@/);
-    expect(acctRow.updatedAt.getTime()).toBeGreaterThanOrEqual(acctRow.createdAt.getTime());
-
-    // Confirm PostgreSQL `excluded."..."` upsert SQL was emitted
-    const upsertSql = executedSql.find((q) => /on conflict.*do update set/i.test(q.sql));
-    expect(upsertSql?.sql).toContain('excluded."name"');
-
-    // Second run with skipExisting skips existing account and hydrates via findExisting
-    const second = await runSeed('skipExisting');
-    expect(second.seeded.get(second.acct).id).toBe(acctRow.id);
-    expect(second.seeded.summary.tables.find((t) => t.tableName === 'pg_accounts')).toMatchObject({
-      inserted: 0,
-      skipped: 1,
-    });
-  });
-
-  it('produces identical deterministic PG UUIDs, numeric, jsonb, enum, and timestamps across runs', async () => {
-    const runDry = async () => {
       const thulir = createThulir({
         schema: pgSchema,
         referenceDate: '2025-01-01T00:00:00.000Z',
+        factories: [accountFactory],
       });
-      const plan = thulir.createPlan(undefined, { seed: 'pg-det' });
-      const p = plan.add(pgPlans);
-      const a = plan.add(pgAccounts, { planId: p });
-      const res = await plan.push({ dryRun: true });
-      return { planRow: res.get(p), acctRow: res.get(a) };
-    };
 
-    const a = await runDry();
-    const b = await runDry();
-    expect(a).toEqual(b);
-  });
-});
+      const runSeed = async (mode: 'reset' | 'skipExisting') => {
+        const plan = thulir.createPlan(db, { seed: 'pg-v1' });
+        const pro = plan.upsert(
+          pgPlans,
+          {
+            slug: 'pro',
+            name: 'Pro',
+            monthlyPrice: '29.00',
+            features: { seats: 10 },
+          },
+          { on: pgPlans.slug },
+        );
+        const acct = plan.add(accountFactory, {
+          planId: pro,
+          firstName: 'Kavya',
+          lastName: 'Menon',
+        });
+        const seeded = await plan.push({ mode, target: 'local' });
+        return { seeded, pro, acct };
+      };
+
+      const first = await runSeed('reset');
+      const proRow = first.seeded.get(first.pro);
+      const acctRow = first.seeded.get(first.acct);
+
+      expect(proRow.id).toBe(1);
+      expect(proRow.features).toEqual({ seats: 10 });
+      expect(acctRow.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(acctRow.planId).toBe(1);
+      expect(acctRow.email).toMatch(/^kavya\.menon@/);
+      expect(acctRow.updatedAt.getTime()).toBeGreaterThanOrEqual(acctRow.createdAt.getTime());
+
+      // Confirm PostgreSQL `excluded."..."` upsert SQL was emitted
+      const upsertSql = executedSql.find((q) => /on conflict.*do update set/i.test(q.sql));
+      expect(upsertSql?.sql).toContain('"excluded"."name"');
+
+      // Second run with skipExisting skips existing account and hydrates via findExisting
+      const second = await runSeed('skipExisting');
+      expect(second.seeded.get(second.acct).id).toBe(acctRow.id);
+      expect(second.seeded.summary.tables.find((t) => t.tableName === 'pg_accounts')).toMatchObject(
+        {
+          inserted: 0,
+          skipped: 1,
+        },
+      );
+    });
+
+    it('produces identical deterministic PG UUIDs, numeric, jsonb, enum, and timestamps across runs', async () => {
+      const runDry = async () => {
+        const thulir = createThulir({
+          schema: pgSchema,
+          referenceDate: '2025-01-01T00:00:00.000Z',
+        });
+        const plan = thulir.createPlan(undefined, { seed: 'pg-det' });
+        const p = plan.add(pgPlans);
+        const a = plan.add(pgAccounts, { planId: p });
+        const res = await plan.push({ dryRun: true });
+        return { planRow: res.get(p), acctRow: res.get(a) };
+      };
+
+      const a = await runDry();
+      const b = await runDry();
+      expect(a).toEqual(b);
+    });
+  },
+);

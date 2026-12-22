@@ -31,16 +31,22 @@ import {
   type InferInsertModel,
   type InferSelectModel,
   isTable,
+  sql,
   type Table,
 } from 'drizzle-orm';
-import { createDrizzleAdapterFromExtracted, type DrizzleDbLimits } from './adapter.ts';
+import {
+  createDrizzleAdapterFromExtracted,
+  type DrizzleDbLimits,
+  NON_ASYNC_TX_SESSIONS,
+  SYNC_SESSIONS,
+} from './adapter.ts';
 import {
   type DrizzleSchemaInput,
   extractDrizzleSchema,
   getDrizzleTableName,
 } from './extract/index.ts';
 import type { DrizzleColumnRule, DrizzleFactoryLike, DrizzleTableColumn } from './factory.ts';
-import { decideReset, describeTarget, type ResetTargets } from './target.ts';
+import { decideReset, describeTarget, getDrizzleSessionKind, type ResetTargets } from './target.ts';
 
 export type DrizzleTarget<TTable extends Table> = TTable | DrizzleFactoryLike<TTable>;
 
@@ -212,6 +218,26 @@ function isDrizzleRollbackError(err: unknown): boolean {
   const name = (err as { name?: unknown }).name;
   const message = (err as { message?: unknown }).message;
   return name === 'TransactionRollbackError' || message === 'Rollback';
+}
+
+/** For drivers whose own `transaction()` cannot wait for async callbacks. */
+async function runInRolledBackSqlite<TResult>(
+  db: unknown,
+  fn: () => Promise<TResult>,
+): Promise<TResult> {
+  const sqlite = db as { run(query: unknown): unknown; $client?: { inTransaction?: unknown } };
+  if (sqlite.$client?.inTransaction === true) {
+    throw new Error(
+      'withTestPlan cannot start: this SQLite connection is already in a transaction. Run tests that share a connection one at a time (not test.concurrent), or give each its own database.',
+    );
+  }
+  sqlite.run(sql`BEGIN`);
+  try {
+    return await fn();
+  } finally {
+    // SQLite may have rolled back by itself after a fatal error
+    if (sqlite.$client?.inTransaction !== false) sqlite.run(sql`ROLLBACK`);
+  }
 }
 
 function unwrapTarget<TTable extends Table>(
@@ -580,12 +606,25 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
       throw new Error('withTestPlan requires a test callback function');
     }
 
+    // Its own seed: with the default one it would regenerate rows that a scenario already seeded
+    const testPlanOptions = { ...planOptions, seed: planOptions?.seed ?? `test:${defaultSeed}` };
+
+    const sessionKind = getDrizzleSessionKind(db);
+    if (sessionKind && SYNC_SESSIONS.has(sessionKind)) {
+      return runInRolledBackSqlite(db, () =>
+        fn(db, createPlanInternal(db, testPlanOptions, false, true)),
+      );
+    }
+
     const txDb = db as {
       transaction?: <T>(cb: (tx: { rollback?: () => never }) => Promise<T>) => Promise<T>;
     };
-    if (typeof txDb.transaction !== 'function') {
+    if (
+      typeof txDb.transaction !== 'function' ||
+      (sessionKind && NON_ASYNC_TX_SESSIONS.has(sessionKind))
+    ) {
       throw new Error(
-        'withTestPlan requires a Drizzle database driver that supports db.transaction()',
+        `withTestPlan needs a driver with interactive transactions, and "${describeTarget(db).address}" has none, so its rows could not be rolled back. Run these tests on a local SQLite, PGlite or Postgres database, or seed a throwaway database with runScenario({ mode: 'reset' }).`,
       );
     }
 
@@ -595,7 +634,7 @@ export function createThulir<TSchema extends DrizzleSchemaInput>(
 
     try {
       await txDb.transaction(async (tx) => {
-        const plan = createPlanInternal(tx, planOptions, false, true);
+        const plan = createPlanInternal(tx, testPlanOptions, false, true);
         try {
           result = await fn(tx as unknown as TDb, plan);
         } catch (err) {

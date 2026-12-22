@@ -37,7 +37,6 @@ const OPAQUE_SESSIONS: ReadonlyMap<string, string> = new Map([
   ['NeonHttpSession', 'neon-http'],
   ['SQLiteRemoteSession', 'sqlite-proxy'],
   ['PgRemoteSession', 'pg-proxy'],
-  ['MySqlRemoteSession', 'mysql-proxy'],
 ]);
 
 const LOOPBACK_HOST =

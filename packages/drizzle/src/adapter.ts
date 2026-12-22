@@ -6,9 +6,17 @@ import {
   type UpdateBatchOptions,
   type UpsertBatchOptions,
 } from '@thulir/core';
-import { type AnyColumn, and, eq, getTableColumns, or, sql, type Table } from 'drizzle-orm';
 import {
-  type DrizzleDialect,
+  type AnyColumn,
+  aliasedTableColumn,
+  and,
+  eq,
+  getTableColumns,
+  or,
+  sql,
+  type Table,
+} from 'drizzle-orm';
+import {
   type DrizzleSchemaInput,
   type ExtractedDrizzleSchema,
   extractDrizzleSchema,
@@ -32,7 +40,6 @@ interface DrizzleLikeQuery extends PromiseLike<unknown> {
     target: AnyColumn | AnyColumn[];
     set: Record<string, unknown>;
   }) => DrizzleLikeQuery;
-  onDuplicateKeyUpdate?: (config: { set: Record<string, unknown> }) => DrizzleLikeQuery;
   returning?: () => Promise<Record<string, unknown>[]>;
 }
 
@@ -99,7 +106,6 @@ function resolveColumnsByName(
 }
 
 function buildExcludedUpdateSet(
-  dialect: DrizzleDialect,
   table: Table,
   updateColumns: readonly string[],
 ): Record<string, unknown> {
@@ -108,8 +114,8 @@ function buildExcludedUpdateSet(
   for (const propName of updateColumns) {
     const col = tableCols[propName];
     if (!col) continue;
-    setObj[propName] =
-      dialect === 'mysql' ? sql.raw(`VALUES(\`${col.name}\`)`) : sql.raw(`excluded."${col.name}"`);
+    // As a column rather than raw SQL, so the db's `casing` option also applies here
+    setObj[propName] = sql`${aliasedTableColumn(col, 'excluded')}`;
   }
   return setObj;
 }
@@ -118,13 +124,16 @@ function buildExcludedUpdateSet(
  * In-process SQLite drivers whose `transaction()` only accepts synchronous callbacks. They hold a
  * single connection, so an explicit BEGIN/COMMIT gives the same guarantee to async code.
  */
-const SYNC_SESSIONS = new Set(['BetterSQLiteSession', 'SQLiteBunSession']);
+export const SYNC_SESSIONS: ReadonlySet<string> = new Set([
+  'BetterSQLiteSession',
+  'SQLiteBunSession',
+]);
 
 /**
  * Drizzle sessions without interactive SQL transactions (D1, Neon HTTP, pg-proxy), or that only
  * expose a synchronous one we cannot replace with BEGIN (Durable Object SQLite).
  */
-const NON_ASYNC_TX_SESSIONS = new Set([
+export const NON_ASYNC_TX_SESSIONS: ReadonlySet<string> = new Set([
   'SQLiteD1Session',
   'SQLiteDOSession',
   'NeonHttpSession',
@@ -273,17 +282,12 @@ export function createDrizzleAdapterFromExtracted(
 
       for (const chunk of chunkRows(options.rows, limits)) {
         let query = drizzleDb.insert(table).values(chunk);
-        const setObj = buildExcludedUpdateSet(extracted.dialect, table, options.updateColumns);
+        const setObj = buildExcludedUpdateSet(table, options.updateColumns);
 
         if (Object.keys(setObj).length === 0) {
           if (typeof query.onConflictDoNothing === 'function') {
             query = query.onConflictDoNothing();
           }
-        } else if (
-          extracted.dialect === 'mysql' &&
-          typeof query.onDuplicateKeyUpdate === 'function'
-        ) {
-          query = query.onDuplicateKeyUpdate({ set: setObj });
         } else if (typeof query.onConflictDoUpdate === 'function') {
           query = query.onConflictDoUpdate({
             target: targetCols.length === 1 ? (targetCols[0] as AnyColumn) : targetCols,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,18 +20,13 @@ async function writeWorkspace(options: { remote?: string; envFile?: string; targ
     path.join(dir, 'src/seed.ts'),
     `
     import { DatabaseSync } from 'node:sqlite';
-    import { drizzle } from ${dep('sqlite-proxy')};
+    import { drizzleNodeSqlite } from ${JSON.stringify(path.join(drizzlePkg, 'tests/node-sqlite.ts'))};
     import { sqliteTable, integer, text } from ${dep('sqlite-core')};
     import { createThulir } from ${JSON.stringify(path.join(drizzlePkg, 'src/index.ts'))};
     ${options.envFile ?? ''}
     const users = sqliteTable('users', { id: integer().primaryKey(), email: text().notNull().unique() });
     const sqlite = new DatabaseSync(${JSON.stringify(path.join(dir, 'app.db'))});
-    const proxy = drizzle(async (sql, params, method) => {
-      const stmt = sqlite.prepare(sql);
-      if (method === 'run') { stmt.run(...params); return { rows: [] }; }
-      stmt.setReturnArrays(true);
-      return { rows: stmt.all(...params) };
-    });
+    const proxy = drizzleNodeSqlite(sqlite, { users });
     const session = Object.create(proxy.session, {
       constructor: { value: { [Symbol.for('drizzle:entityKind')]: 'NodePgSession' } },
     });
@@ -97,6 +92,22 @@ describe('parseCliArgs', () => {
   ])('rejects %j', (argv) => {
     expect(() => parseCliArgs(argv)).toThrow();
   });
+});
+
+it('shows why the database file failed to load', async () => {
+  await writeWorkspace({});
+  const entry = path.join(dir, 'src/seed.ts');
+  const source = await readFile(entry, 'utf8');
+  await writeFile(entry, source.replace('export const db', 'const db'));
+  await mkdir(path.join(dir, 'src/db'));
+  await writeFile(
+    path.join(dir, 'src/db/index.ts'),
+    "throw new Error('DATABASE_URL is not set', { cause: new Error('no .env') });",
+  );
+  expect(await runCli(['run', 'demo', '--mode', 'skipExisting', '--cwd', dir])).toBe(1);
+  expect(output.join('\n')).toMatch(
+    /src\/db\/index\.ts": DATABASE_URL is not set\nCause: no \.env/,
+  );
 });
 
 describe('thulir run never clears data by accident', () => {

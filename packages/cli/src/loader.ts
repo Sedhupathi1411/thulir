@@ -20,6 +20,13 @@ export interface LoadedWorkspace {
   readonly thulir: ThulirInstance;
   readonly internals: ThulirInternals;
   readonly db?: unknown;
+  /** Database files that exist but threw while loading, when no `db` was found. */
+  readonly dbLoadErrors: readonly DbLoadError[];
+}
+
+export interface DbLoadError {
+  readonly file: string;
+  readonly error: unknown;
 }
 
 const ENTRY_CANDIDATES = [
@@ -616,21 +623,26 @@ async function findSeedEntry(rootDir: string): Promise<string> {
   );
 }
 
-async function tryLoadDb(rootDir: string, seedDir: string): Promise<unknown> {
+async function tryLoadDb(
+  rootDir: string,
+  seedDir: string,
+): Promise<{ readonly db?: unknown; readonly errors: readonly DbLoadError[] }> {
+  const errors: DbLoadError[] = [];
   for (const rel of DB_CANDIDATES) {
     const full = rel.startsWith('.') ? path.resolve(seedDir, rel) : path.join(rootDir, rel);
     if (!(await pathExists(full))) continue;
     try {
       const mod = await importModule(full);
-      if (isDrizzleLikeDb(mod.db)) return mod.db;
+      if (isDrizzleLikeDb(mod.db)) return { db: mod.db, errors };
       for (const exported of Object.values(mod)) {
-        if (isDrizzleLikeDb(exported)) return exported;
+        if (isDrizzleLikeDb(exported)) return { db: exported, errors };
       }
-    } catch {
-      // Ignore unrelated candidate files that cannot be imported cleanly
+    } catch (error) {
+      // Might be an unrelated file, so keep looking and report it only if no db turns up
+      errors.push({ file: path.relative(rootDir, full), error });
     }
   }
-  return undefined;
+  return { errors };
 }
 
 export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspace> {
@@ -681,8 +693,11 @@ export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspac
     collectScenariosFromModule(mod, scenarios);
   }
 
+  let dbLoadErrors: readonly DbLoadError[] = [];
   if (!db) {
-    db = await tryLoadDb(rootDir, seedDir);
+    const loaded = await tryLoadDb(rootDir, seedDir);
+    db = loaded.db;
+    if (!db) dbLoadErrors = loaded.errors;
   }
 
   return {
@@ -693,5 +708,6 @@ export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspac
     thulir,
     internals,
     db,
+    dbLoadErrors,
   };
 }

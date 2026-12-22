@@ -24,7 +24,7 @@ export function normalizedTableInfo(table: TableMeta): {
   readonly joined: string;
   readonly last: string;
 } {
-  const tokens = normalizeIdentifierTokens(table.name);
+  const tokens = normalizeIdentifierTokens(table.baseName ?? table.name);
   return {
     tokens,
     joined: tokens.join('_'),

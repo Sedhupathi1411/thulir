@@ -211,3 +211,5 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     lowOnly: parsed.lowOnly,
   });
 }
+
+export { unsupportedNodeMessage } from './node-version.ts';

@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { eq } from 'drizzle-orm';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { describe, expect, it } from 'vitest';
 import { createThulir, defineFactory } from '../src/index.ts';
+import { drizzleNodeSqlite } from './node-sqlite.ts';
 
 const plans = sqliteTable('plans', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -81,23 +81,7 @@ function createInMemorySqliteDb() {
     );
   `);
 
-  const db = drizzle(
-    async (sqlStr, params, method) => {
-      const stmt = sqlite.prepare(sqlStr);
-      const bound = params as (string | number | Uint8Array | null)[];
-      if (method === 'run') {
-        stmt.run(...bound);
-        return { rows: [] };
-      }
-      stmt.setReturnArrays(true);
-      if (method === 'get') {
-        const row = stmt.get(...bound);
-        return { rows: row ? (row as unknown[]) : [] };
-      }
-      return { rows: stmt.all(...bound) as unknown[][] };
-    },
-    { schema },
-  );
+  const db = drizzleNodeSqlite(sqlite, schema);
 
   return { db, sqlite };
 }

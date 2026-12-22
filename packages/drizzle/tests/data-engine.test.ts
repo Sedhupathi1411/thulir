@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { describe, expect, it } from 'vitest';
 import { createThulir, defineDataset, defineFactory } from '../src/index.ts';
+import { drizzleNodeSqlite } from './node-sqlite.ts';
 
 const countries = sqliteTable('countries', {
   code: text('code').primaryKey(),
@@ -178,24 +178,7 @@ function createTestSqliteDb() {
 
   const executedStatements: string[] = [];
 
-  const db = drizzle(
-    async (sqlStr, params, method) => {
-      executedStatements.push(sqlStr);
-      const stmt = sqlite.prepare(sqlStr);
-      const bound = params as (string | number | Uint8Array | null)[];
-      if (method === 'run') {
-        stmt.run(...bound);
-        return { rows: [] };
-      }
-      stmt.setReturnArrays(true);
-      if (method === 'get') {
-        const row = stmt.get(...bound);
-        return { rows: row ? (row as unknown[]) : [] };
-      }
-      return { rows: stmt.all(...bound) as unknown[][] };
-    },
-    { schema },
-  );
+  const db = drizzleNodeSqlite(sqlite, schema, (sql) => executedStatements.push(sql));
 
   return { db, sqlite, executedStatements };
 }
@@ -360,7 +343,8 @@ describe('Phase 2 Data Engine & Cell DAG — real in-memory SQLite + Drizzle', (
     expect(seededAlice.email).toMatch(/^ananya\.rao@/);
     expect(seededAlice.passwordHash).toBe('argon2id$seeded');
     expect(seededAlice.deletedAt).toBeNull();
-    expect(seededAlice.updatedAt.getTime()).toBeGreaterThanOrEqual(seededAlice.createdAt.getTime());
+    // Number(): sqlite-proxy in Drizzle 1.0.0-rc.6 returns timestamps undecoded
+    expect(Number(seededAlice.updatedAt)).toBeGreaterThanOrEqual(Number(seededAlice.createdAt));
 
     // Multi-hop related(organizations).currency & direct related(products).priceCents
     expect(seeded.get(item1)).toMatchObject({ unitPriceCents: 1200, currency: 'INR' });
@@ -369,7 +353,7 @@ describe('Phase 2 Data Engine & Cell DAG — real in-memory SQLite + Drizzle', (
     // Child-to-parent aggregate computed in memory before SQL INSERT (zero UPDATEs!)
     const seededDelivered = seeded.get(deliveredOrder);
     expect(seededDelivered.totalCents).toBe(2 * 1200 + 3 * 2500);
-    expect(seededDelivered.shippedAt).toBeInstanceOf(Date);
+    expect(Number(seededDelivered.shippedAt)).toBeGreaterThan(0);
     expect(seeded.get(pendingOrder).totalCents).toBe(0);
     expect(seeded.get(pendingOrder).shippedAt).toBeNull();
 

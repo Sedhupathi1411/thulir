@@ -38,6 +38,12 @@ export function formatSeedSummary(summary: SeedSummary, label: string): string {
   return lines.join('\n');
 }
 
+function formatError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
+  return cause ? `${message}\nCause: ${cause}` : message;
+}
+
 async function promptForTarget(address: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -81,6 +87,12 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
     return 0;
   }
 
+  if (!workspace.db && workspace.dbLoadErrors.length > 0) {
+    for (const { file, error } of workspace.dbLoadErrors) {
+      console.error(`Could not load your database from "${file}": ${formatError(error)}`);
+    }
+    return 1;
+  }
   if (!workspace.db) {
     console.error(
       `No Drizzle database instance found in "${workspace.seedEntryPath}" or sibling db/index.ts. Export "db" to run scenarios via the CLI.`,
@@ -144,9 +156,7 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
     console.log(formatSeedSummary(result.summary, `Seeded scenario "${scenario.name}"`));
     return 0;
   } catch (err) {
-    const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
-    console.error(err instanceof Error ? err.message : String(err));
-    if (cause) console.error(`Cause: ${cause}`);
+    console.error(formatError(err));
     return 1;
   }
 }

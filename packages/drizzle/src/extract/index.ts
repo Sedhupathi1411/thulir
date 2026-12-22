@@ -14,11 +14,10 @@ import {
   isTable,
   type Table,
 } from 'drizzle-orm';
-import { getTableConfig as getMySqlTableConfig, MySqlTable } from 'drizzle-orm/mysql-core';
 import { getTableConfig as getPgTableConfig, PgTable } from 'drizzle-orm/pg-core';
 import { getTableConfig as getSqliteTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
 
-export type DrizzleDialect = 'postgresql' | 'mysql' | 'sqlite';
+export type DrizzleDialect = 'postgresql' | 'sqlite';
 
 export type DrizzleSchemaInput = Readonly<Record<string, unknown>>;
 
@@ -45,7 +44,10 @@ interface RawDrizzleColumn {
   readonly scale?: number;
   readonly withTimezone?: boolean;
   readonly unsigned?: boolean;
+  /** Drizzle 0.x wraps array columns around their element column. */
   readonly baseColumn?: RawDrizzleColumn;
+  /** Drizzle 1.x keeps the element column and counts array dimensions (vectors also use this). */
+  readonly dimensions?: number;
   readonly getSQLType?: () => string;
 }
 
@@ -73,25 +75,31 @@ interface RawTableConfig {
   readonly checks?: readonly RawCheckConstraint[];
 }
 
+const DRIZZLE_SCHEMA = Symbol.for('drizzle:Schema');
+
+/**
+ * `users`, or `auth.users` for `pgSchema('auth').table('users', …)`. The schema is always included,
+ * not only on a name clash, so adding a second `users` table later never changes existing data.
+ */
 export function getDrizzleTableName(table: Table): string {
-  return getTableName(table);
+  const schemaName = (table as unknown as Record<symbol, unknown>)[DRIZZLE_SCHEMA];
+  const name = getTableName(table);
+  return typeof schemaName === 'string' && schemaName ? `${schemaName}.${name}` : name;
 }
 
 function detectTableDialect(table: Table): DrizzleDialect {
   if (is(table, PgTable)) return 'postgresql';
   if (is(table, SQLiteTable)) return 'sqlite';
-  if (is(table, MySqlTable)) return 'mysql';
-  throw new Error(`Unsupported Drizzle table dialect for table "${getTableName(table)}"`);
+  throw new Error(
+    `Table "${getTableName(table)}" is not a Postgres or SQLite table. Thulir does not support other databases yet.`,
+  );
 }
 
 function readTableConfig(table: Table, dialect: DrizzleDialect): RawTableConfig {
   if (dialect === 'postgresql') {
     return getPgTableConfig(table as PgTable) as unknown as RawTableConfig;
   }
-  if (dialect === 'sqlite') {
-    return getSqliteTableConfig(table as SQLiteTable) as unknown as RawTableConfig;
-  }
-  return getMySqlTableConfig(table as MySqlTable) as unknown as RawTableConfig;
+  return getSqliteTableConfig(table as SQLiteTable) as unknown as RawTableConfig;
 }
 
 function inferIntegerBytes(columnType: string): number | undefined {
@@ -139,7 +147,13 @@ function serializeDrizzleSqlChunks(chunks: readonly unknown[] | undefined): stri
     } else if (typeof chunk === 'number') {
       out += String(chunk);
     } else if (typeof chunk === 'object' && chunk !== null) {
-      if ('value' in chunk && Array.isArray((chunk as { value: unknown }).value)) {
+      if ('encoder' in chunk && 'value' in chunk) {
+        // A bound parameter: sql.param(x)
+        out += serializeDrizzleSqlChunks([(chunk as { value: unknown }).value]);
+      } else if ('value' in chunk && typeof (chunk as { value: unknown }).value === 'string') {
+        // Drizzle 1.x keeps literal SQL text as a string, 0.x as an array of strings
+        out += (chunk as { value: string }).value;
+      } else if ('value' in chunk && Array.isArray((chunk as { value: unknown }).value)) {
         out += (chunk as { value: readonly unknown[] }).value.map(String).join('');
       } else if (
         'queryChunks' in chunk &&
@@ -332,12 +346,24 @@ function mapCustomSqlType(
   return undefined;
 }
 
+/** Drizzle 1.x writes `object date` or `string numeric` where 0.x wrote `date` or `string`. */
+function normalizeDataType(dataType: string): string {
+  const [type = '', constraint] = dataType.split(' ');
+  return type === 'object' && constraint ? constraint : type;
+}
+
 function mapColumnDataType(
   col: RawDrizzleColumn,
   checkEnumVariants?: readonly string[],
   numericBounds?: ExtractedNumericBounds,
   jsonShape?: 'array' | 'object',
 ): ColumnDataType {
+  if (col.dimensions && !/Vector$/i.test(col.columnType)) {
+    let element = mapColumnDataType(Object.create(col, { dimensions: { value: undefined } }));
+    for (let i = 1; i < col.dimensions; i++) element = { kind: 'array', element };
+    return { kind: 'array', element };
+  }
+
   if (col.enumValues && col.enumValues.length > 0) {
     return { kind: 'enum', variants: [...col.enumValues] };
   }
@@ -347,7 +373,7 @@ function mapColumnDataType(
   }
 
   const ct = col.columnType;
-  const dt = col.dataType;
+  const dt = normalizeDataType(col.dataType);
 
   if (dt === 'custom' || /Custom/i.test(ct)) {
     const mapped = mapCustomSqlType(col, numericBounds, jsonShape);
@@ -428,7 +454,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
 
   for (const value of Object.values(schemaInput)) {
     if (!isTable(value)) continue;
-    const tableName = getTableName(value);
+    const tableName = getDrizzleTableName(value);
     const dialect = detectTableDialect(value);
     if (detectedDialect && detectedDialect !== dialect) {
       throw new Error(
@@ -461,7 +487,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
 
     for (const fk of config.foreignKeys) {
       const ref = fk.reference();
-      const targetTable = getTableName(ref.foreignTable);
+      const targetTable = getDrizzleTableName(ref.foreignTable);
       if (ref.columns.length === 1 && ref.foreignColumns.length === 1) {
         const srcCol = ref.columns[0];
         const dstCol = ref.foreignColumns[0];
@@ -551,8 +577,10 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       };
     });
 
+    const baseName = getTableName(table);
     tablesMeta.set(tableName, {
       name: tableName,
+      ...(baseName !== tableName ? { baseName } : {}),
       columns,
       ...(compositePrimaryKey ? { compositePrimaryKey } : {}),
       ...(compositeUniqueKeys.length > 0 ? { compositeUniqueKeys } : {}),

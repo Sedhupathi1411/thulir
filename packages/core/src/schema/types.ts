@@ -45,7 +45,10 @@ export interface CompositeForeignKeyMeta {
 }
 
 export interface TableMeta {
+  /** Unique key of the table: `users`, or `auth.users` when it lives in a named Postgres schema. */
   readonly name: string;
+  /** Name without the Postgres schema, when that differs from `name`. */
+  readonly baseName?: string;
   readonly columns: readonly ColumnMeta[];
   readonly compositePrimaryKey?: readonly string[];
   readonly compositeUniqueKeys?: readonly (readonly string[])[];

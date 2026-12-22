@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { createClient } from '@libsql/client';
 import BetterSqlite3 from 'better-sqlite3';
+import { sql } from 'drizzle-orm';
 import { drizzle as drizzleBetterSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleLibsql } from 'drizzle-orm/libsql';
 import * as pg from 'drizzle-orm/pg-core';
@@ -11,6 +12,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import * as sqlite from 'drizzle-orm/sqlite-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createThulir } from '../src/index.ts';
+import { DRIZZLE_MAJOR } from './drizzle-version.ts';
 
 /**
  * Runs the same behaviour against real database engines instead of proxy or mock sessions.
@@ -61,18 +63,16 @@ interface Driver {
 const drivers: {
   readonly name: string;
   readonly dialect: 'pg' | 'sqlite';
-  readonly interactiveTx: boolean;
   open(): Promise<Driver>;
 }[] = [
   {
     name: 'PGlite',
     dialect: 'pg',
-    interactiveTx: true,
     async open() {
       const client = new PGlite();
       for (const ddl of PG_DDL) await client.exec(ddl);
       return {
-        db: drizzlePglite(client),
+        db: drizzlePglite({ client }),
         query: async (sql) => (await client.query<Record<string, unknown>>(sql)).rows,
         close: () => client.close(),
       };
@@ -81,14 +81,12 @@ const drivers: {
   {
     name: 'better-sqlite3',
     dialect: 'sqlite',
-    // Its transactions are synchronous, so withTestPlan is not supported yet
-    interactiveTx: false,
     async open() {
       const client = new BetterSqlite3(':memory:');
       client.pragma('foreign_keys = ON');
       for (const ddl of SQLITE_DDL) client.exec(ddl);
       return {
-        db: drizzleBetterSqlite(client),
+        db: drizzleBetterSqlite({ client }),
         query: async (sql) => client.prepare(sql).all() as Record<string, unknown>[],
         close: async () => void client.close(),
       };
@@ -97,14 +95,13 @@ const drivers: {
   {
     name: 'libSQL',
     dialect: 'sqlite',
-    interactiveTx: true,
     async open() {
       // A file, because libSQL opens a separate connection for each transaction
       const dir = mkdtempSync(path.join(tmpdir(), 'thulir-libsql-'));
       const client = createClient({ url: `file:${path.join(dir, 'test.db')}` });
       for (const ddl of SQLITE_DDL) await client.execute(ddl);
       return {
-        db: drizzleLibsql(client),
+        db: drizzleLibsql({ client }),
         query: async (sql) =>
           (await client.execute(sql)).rows.map((row) => ({ ...row }) as Record<string, unknown>),
         close: async () => {
@@ -116,7 +113,7 @@ const drivers: {
   },
 ];
 
-describe.each(drivers)('real driver: $name', ({ dialect, interactiveTx, open }) => {
+describe.each(drivers)('real driver: $name', ({ dialect, open }) => {
   const orgs = (dialect === 'pg' ? pgOrgs : sqliteOrgs) as typeof pgOrgs;
   const members = (dialect === 'pg' ? pgMembers : sqliteMembers) as typeof pgMembers;
   const thulir = createThulir({ schema: { orgs, members }, seed: 'drivers-v1' });
@@ -204,18 +201,42 @@ describe.each(drivers)('real driver: $name', ({ dialect, interactiveTx, open }) 
     expect(await snapshot()).toEqual(before);
   });
 
-  it.runIf(interactiveTx)('withTestPlan rolls everything back', async () => {
+  it('withTestPlan rolls back on success and failure, on top of seeded data', async () => {
     await thulir.runScenario(driver.db, scenario, { mode: 'reset' });
-    // A separate seed: the default one would regenerate the emails seeded above
-    await thulir.withTestPlan(driver.db, { seed: 'rollback' }, async (_tx, plan) => {
-      const member = plan.add(members);
+    const before = await snapshot();
+
+    // No seed passed: the default must not regenerate the unique emails seeded above
+    const orgId = await thulir.withTestPlan(driver.db, async (tx, plan) => {
+      const added = plan.addMany(members, 5);
       const seeded = await plan.push();
-      expect(seeded.get(member).orgId).toBeGreaterThan(0);
+      const rows = await (tx as { select(): { from(t: unknown): Promise<unknown[]> } })
+        .select()
+        .from(members);
+      expect(rows).toHaveLength(10);
+      return seeded.get(added)[0]?.orgId;
     });
+    expect(orgId).toBeGreaterThan(0);
+    expect(await snapshot()).toEqual(before);
+
+    await expect(
+      thulir.withTestPlan(driver.db, async (_tx, plan) => {
+        plan.add(members);
+        await plan.push();
+        throw new Error('assertion failed');
+      }),
+    ).rejects.toThrow('assertion failed');
+    expect(await snapshot()).toEqual(before);
     expect(await count('orgs')).toBe(1);
-    expect(await count('members')).toBe(5);
   });
 });
+
+// Starting PGlite is slow, so the tests below share one; each uses its own tables
+let sharedPg: PGlite;
+beforeAll(async () => {
+  sharedPg = new PGlite();
+  await sharedPg.waitReady;
+});
+afterAll(() => sharedPg.close());
 
 it('upsert leaves an existing nullable self-reference alone', async () => {
   const staff = pg.pgTable('staff', {
@@ -224,12 +245,11 @@ it('upsert leaves an existing nullable self-reference alone', async () => {
     bossId: pg.integer('boss_id').references((): pg.AnyPgColumn => staff.id),
     title: pg.text('title').notNull(),
   });
-  const client = new PGlite();
-  await client.exec(`
+  await sharedPg.exec(`
     CREATE TABLE staff (id SERIAL PRIMARY KEY, code TEXT NOT NULL UNIQUE, boss_id INT REFERENCES staff(id), title TEXT NOT NULL);
     INSERT INTO staff (code, boss_id, title) VALUES ('boss', NULL, 'Boss'), ('worker', 1, 'Old title');
   `);
-  const db = drizzlePglite(client);
+  const db = drizzlePglite({ client: sharedPg });
   const plan = createThulir({ schema: { staff } }).createPlan(db);
   plan.upsert(staff, { code: 'worker', title: 'New title' }, { on: staff.code });
   const lead = plan.upsert(staff, { code: 'lead', title: 'Lead' }, { on: staff.code });
@@ -246,5 +266,147 @@ it('upsert leaves an existing nullable self-reference alone', async () => {
       ['junior', [leadId, 'Junior']],
     ]),
   );
-  await client.close();
+});
+
+it('withTestPlan explains overlapping tests on one better-sqlite3 connection', async () => {
+  const client = new BetterSqlite3(':memory:');
+  for (const ddl of SQLITE_DDL) client.exec(ddl);
+  const db = drizzleBetterSqlite({ client });
+  const thulir = createThulir({ schema: { orgs: sqliteOrgs, members: sqliteMembers } });
+  const first = thulir.withTestPlan(db, async (_tx, plan) => {
+    plan.add(sqliteOrgs);
+    await plan.push();
+  });
+  await expect(thulir.withTestPlan(db, async () => {})).rejects.toThrow(/already in a transaction/);
+  await first;
+  expect(client.inTransaction).toBe(false);
+  client.close();
+});
+
+it.each(['SQLiteD1Session', 'NeonHttpSession', 'SQLiteDOSession'])(
+  'withTestPlan refuses %s, which cannot roll back',
+  async (kind) => {
+    const db = {
+      session: { constructor: { [Symbol.for('drizzle:entityKind')]: kind } },
+      transaction: () => expect.unreachable(),
+    };
+    const thulir = createThulir({ schema: { orgs: sqliteOrgs } });
+    await expect(thulir.withTestPlan(db, async () => {})).rejects.toThrow(
+      /interactive transactions/,
+    );
+  },
+);
+
+// Drizzle 1.x replaced this db option with per-table casing, which column names already include
+it.skipIf(DRIZZLE_MAJOR >= 1)("upsert and skipExisting follow the db's casing option", async () => {
+  const people = pg.pgTable('people', {
+    id: pg.serial().primaryKey(),
+    loginName: pg.text().notNull().unique(),
+    displayName: pg.text().notNull(),
+  });
+  await sharedPg.exec(
+    'CREATE TABLE people (id SERIAL PRIMARY KEY, login_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL)',
+  );
+  const db = drizzlePglite({ client: sharedPg, casing: 'snake_case' });
+  const thulir = createThulir({ schema: { people } });
+  for (const displayName of ['First', 'Second']) {
+    const plan = thulir.createPlan(db);
+    plan.upsert(people, { loginName: 'ada', displayName }, { on: people.loginName });
+    await plan.push();
+  }
+  expect(await db.select().from(people)).toEqual([
+    { id: 1, loginName: 'ada', displayName: 'Second' },
+  ]);
+  const again = thulir.createPlan(db);
+  again.add(people, { loginName: 'ada' });
+  expect((await again.push({ mode: 'skipExisting' })).summary.tables[0]?.skipped).toBe(1);
+});
+
+it('seeds same-named tables in two Postgres schemas', async () => {
+  const auth = pg.pgSchema('auth');
+  const authUsers = auth.table('users', {
+    id: pg.uuid('id').primaryKey(),
+    email: pg.text('email').notNull().unique(),
+  });
+  const users = pg.pgTable('users', {
+    id: pg.serial('id').primaryKey(),
+    authId: pg
+      .uuid('auth_id')
+      .notNull()
+      .references(() => authUsers.id),
+    nickname: pg.text('nickname').notNull(),
+    tags: pg.text('tags').array().notNull(),
+  });
+  await sharedPg.exec(`
+    CREATE SCHEMA auth;
+    CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+    CREATE TABLE users (id SERIAL PRIMARY KEY, auth_id UUID NOT NULL REFERENCES auth.users(id), nickname TEXT NOT NULL, tags TEXT[] NOT NULL);
+  `);
+  const db = drizzlePglite({ client: sharedPg });
+  const thulir = createThulir({ schema: { authUsers, users } });
+  const scenario = thulir.defineScenario('two-schemas', (plan) => {
+    plan.forEach(plan.addMany(authUsers, 3), () => {
+      plan.add(users);
+    });
+  });
+  for (let run = 0; run < 2; run++) {
+    await thulir.runScenario(db, scenario, { mode: 'reset' });
+    expect(await db.select().from(authUsers)).toHaveLength(3);
+    expect(await db.select().from(users)).toHaveLength(3);
+  }
+  const plan = thulir.createPlan(db);
+  const [row] = await db.select().from(authUsers);
+  plan.upsert(authUsers, { id: row?.id ?? '', email: 'new@example.com' }, { on: authUsers.id });
+  await plan.push();
+  expect((await db.select().from(authUsers)).map((u) => u.email)).toContain('new@example.com');
+
+  // The parent table may live outside the schema you pass in (e.g. Supabase's auth.users)
+  const withoutAuth = createThulir({ schema: { users } });
+  const alone = withoutAuth.createPlan(db);
+  alone.add(users, { authId: row?.id ?? '' });
+  await alone.push();
+  expect(await db.select().from(users)).toHaveLength(4);
+});
+
+it('generates values Postgres accepts for common column types', async () => {
+  const mood = pg.pgEnum('mood', ['happy', 'sad']);
+  const samples = pg.pgTable(
+    'samples',
+    {
+      id: pg.uuid('id').primaryKey().defaultRandom(),
+      mood: mood('mood').notNull(),
+      moods: mood('moods').array().notNull(),
+      tags: pg.text('tags').array().notNull(),
+      small: pg.smallint('small').notNull(),
+      big: pg.bigint('big', { mode: 'number' }).notNull(),
+      price: pg.numeric('price', { precision: 8, scale: 2 }).notNull(),
+      ratio: pg.doublePrecision('ratio').notNull(),
+      active: pg.boolean('active').notNull(),
+      data: pg.jsonb('data').notNull(),
+      code: pg.varchar('code', { length: 6 }).notNull(),
+      seenAt: pg.timestamp('seen_at', { withTimezone: true }).notNull(),
+      seenText: pg.timestamp('seen_text', { mode: 'string' }).notNull(),
+      day: pg.date('day').notNull(),
+      dayDate: pg.date('day_date', { mode: 'date' }).notNull(),
+      clock: pg.time('clock').notNull(),
+      level: pg.integer('level').notNull(),
+    },
+    (t) => [pg.check('level_range', sql`${t.level} BETWEEN 1 AND 3`)],
+  );
+  await sharedPg.exec(`
+    CREATE TYPE mood AS ENUM ('happy', 'sad');
+    CREATE TABLE samples (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), mood mood NOT NULL, moods mood[] NOT NULL,
+      tags TEXT[] NOT NULL, small SMALLINT NOT NULL, big BIGINT NOT NULL, price NUMERIC(8,2) NOT NULL,
+      ratio DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL, data JSONB NOT NULL, code VARCHAR(6) NOT NULL,
+      seen_at TIMESTAMPTZ NOT NULL, seen_text TIMESTAMP NOT NULL, day DATE NOT NULL, day_date DATE NOT NULL,
+      clock TIME NOT NULL, level INT NOT NULL CHECK (level BETWEEN 1 AND 3));
+  `);
+  const db = drizzlePglite({ client: sharedPg });
+  const plan = createThulir({ schema: { samples } }).createPlan(db);
+  const rows = plan.addMany(samples, 25);
+  const seeded = await plan.push();
+  expect(seeded.get(rows)[0]?.seenAt).toBeInstanceOf(Date);
+  const stored = await db.select().from(samples);
+  expect(stored).toHaveLength(25);
+  expect(stored.every((r) => Array.isArray(r.tags) && Array.isArray(r.moods))).toBe(true);
 });
