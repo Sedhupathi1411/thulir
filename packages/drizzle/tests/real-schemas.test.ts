@@ -220,6 +220,30 @@ describe('schemas from real projects', () => {
   });
 });
 
+it('matchBy finds rows other people created, also when the table has a generated key', async () => {
+  const client = new PGlite();
+  const local = drizzle({ client });
+  await client.exec('create table logins (id text primary key, person text, provider text)');
+  await client.exec("insert into logins values ('made-by-hand', 'ada', 'password')");
+  const logins = pgTable('logins', {
+    id: text('id').primaryKey(),
+    person: text('person').notNull(),
+    provider: text('provider').notNull(),
+  });
+  const auth = createThulir({
+    schema: { logins },
+    factories: [defineFactory(logins, { matchBy: [logins.person, logins.provider] })],
+  });
+  const scenario = auth.defineScenario('logins', (plan) => {
+    plan.add(logins, { person: 'ada', provider: 'password' });
+    plan.group('others', () => plan.add(logins, { person: 'bob', provider: 'password' }));
+  });
+  const result = await auth.runScenario(local, scenario, { mode: 'skipExisting' });
+  expect(result.summary.tables).toMatchObject([{ inserted: 1, skipped: 1 }]);
+  expect((await local.select().from(logins)).map((l) => l.id)).toContain('made-by-hand');
+  await client.close();
+});
+
 it('restarts AUTOINCREMENT ids on SQLite and satisfies its CHECKs', async () => {
   const jobs = sqliteTable(
     'jobs',

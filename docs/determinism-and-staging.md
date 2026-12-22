@@ -18,12 +18,16 @@ datasetSeed = hash("dataset", rootSeed, tableSalt, rowPath, table, datasetName)
 Because each seed is independent:
 
 - Adding a column on Branch A and another column on Branch B never mutates existing columns.
-- Adding a new table or `plan.group('branch-b', ...)` cohort in any order never mutates pre-existing cohorts.
-- Merging Branch A + Branch B preserves every existing row AND both branches' newly added rows byte-for-byte.
+- Adding a new table or `plan.group('branch-b', ...)` cohort, in any order, never changes the generated values of existing rows.
+- Merging Branch A and Branch B keeps every existing row and adds the new rows of both branches.
+
+The exception is a link you left for Thulir to choose. When a branch adds parent rows, a few existing children move to them.
 
 ### When you add parent rows
 
-`plan.pickFrom` and `plan.connect` choose rows by their identity, not by their position in the list. Growing a batch from 10 to 11 users moves about 1 in 11 existing links, and only to the new user. Everything else stays where it was. Removing a user only moves the links that pointed to them.
+`plan.pickFrom`, `plan.connect` and the [links Thulir chooses](./plans-and-scenarios.md#links-you-leave-out) pick rows by their identity, not by their position in the list. Growing a batch from 10 to 11 users moves about 1 in 11 existing links, and only to the new user. Everything else stays where it was. Removing a user only moves the links that pointed to them.
+
+A generated `createdAt` is never earlier than the parent's, so a child that moves to a younger parent can get a later date. Set the link yourself, or create children inside `plan.forEach`, when it must never move.
 
 ---
 
@@ -84,7 +88,7 @@ If a reset fails, Postgres, libSQL, `better-sqlite3` and `bun:sqlite` roll back 
 
 When a row already exists in staging (even if someone manually edited its `name` or created it with a custom UUID PK!), `skipExisting` looks it up in priority order:
 
-1. `factory.matchBy` natural key(s) (e.g. `users.email`)
+1. `factory.matchBy` natural key(s) (e.g. `users.email`), which need no unique constraint in the database
 2. Single-column `UNIQUE` constraints (e.g. `organizations.slug`)
 3. Composite `UNIQUE` constraints
 4. Primary key column(s)

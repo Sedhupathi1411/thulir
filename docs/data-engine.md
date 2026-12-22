@@ -4,7 +4,7 @@ This guide explains how Thulir resolves values in memory, enforces precedence, d
 
 ---
 
-## 1. Four-Layer Resolution Precedence
+## 1. Resolution Precedence
 
 For every cell `(table, column)`, Thulir resolves its generator in exact, predictable precedence order:
 
@@ -20,7 +20,7 @@ Static `thulir inspect` runs the exact same precedence logic so your audit outpu
 
 ## 2. Built-In Coherent Row Heuristics
 
-When no override, factory, matcher, or dataset claims a column, `resolveBuiltinRule` inspects schema constraints, table context, and sibling columns together:
+When no override, factory, matcher, or dataset claims a column, `resolveBuiltinRule` inspects schema constraints, table context, and sibling columns together. Foreign keys are chosen earlier, while the plan is expanded: see [Links You Leave Out](./plans-and-scenarios.md#links-you-leave-out).
 
 - **Schema constraints & SQL types**: Extracts SQL `CHECK (col IN (...))` enums alongside native Postgres/SQLite enums, formats Postgres string-mode `decimal`/`numeric` values to scale, handles Postgres `.array()` columns (`enum[]`, `uuid[]`, `*_tokens`, `*_urls`, `*_emails`, `tags`/`scopes`/`permissions`), wires composite foreign keys coherently, and preserves literal SQL string `.default('...')` values instead of overwriting them with generic text.
 - **Table-aware `name`**: `organizations`/`teams` → `company.name()`, `users`/`members` → `person.fullName()`, `products`/`items` → `commerce.productName()`, `projects`/`events`/`workshops`/`tasks`/`tickets`/`rooms` → project/event titles, plus country/state/city tables.
@@ -33,7 +33,7 @@ When no override, factory, matcher, or dataset claims a column, `resolveBuiltinR
 
 ---
 
-### Constraints
+## 3. Constraints
 
 Thulir reads your constraints from the Drizzle schema and generates rows the database accepts:
 
@@ -43,7 +43,9 @@ Thulir reads your constraints from the Drizzle schema and generates rows the dat
 
 Thulir only changes values it generated itself. If a value you set breaks a constraint, the database reports it. Some checks use SQL that Thulir cannot evaluate, such as JSON operators; set those columns in a factory. Triggers, and constraints that exist only in the database and not in your Drizzle schema, are not visible to Thulir.
 
-## 3. Decoupled Phase A (Cell DAG) vs. Phase B (SQL Write Order)
+---
+
+## 4. Decoupled Phase A (Cell DAG) vs. Phase B (SQL Write Order)
 
 Because `plan.push()` expands the entire plan in memory before issuing SQL, **cell generation order is decoupled from SQL insertion order**:
 
@@ -57,7 +59,7 @@ Because `plan.push()` expands the entire plan in memory before issuing SQL, **ce
 
 ---
 
-## 4. Cycle Safety & Suspense Async Replay
+## 5. Cycle Safety & Suspense Async Replay
 
 ### Three-Layer Cycle Protection
 

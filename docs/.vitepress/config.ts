@@ -52,6 +52,7 @@ export default defineConfig({
           { text: 'Plans, Scenarios & Tests', link: '/plans-and-scenarios' },
           { text: 'Factories, Matchers & Datasets', link: '/customizing-data' },
           { text: 'Shared Staging Databases', link: '/staging' },
+          { text: 'Better Auth Sign-In', link: '/better-auth' },
           { text: 'CLI Reference', link: '/cli' },
           { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
           { text: 'Compared with drizzle-seed', link: '/comparison' },

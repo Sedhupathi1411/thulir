@@ -10,5 +10,20 @@
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "drizzle"
     }
-  ]
+  ],
+  "env": {
+    "staging": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "thulir-d1-example-staging",
+          // Replace with your own staging database
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "drizzle",
+          // Lets getPlatformProxy() connect to the deployed database
+          "remote": true
+        }
+      ]
+    }
+  }
 }

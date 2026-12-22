@@ -120,6 +120,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 - [Plans, Scenarios & Tests](./docs/plans-and-scenarios.md)
 - [Factories, Matchers & Datasets](./docs/customizing-data.md)
 - [Shared Staging Databases](./docs/staging.md)
+- [Better Auth: Users Who Can Sign In](./docs/better-auth.md)
 - [CLI Reference](./docs/cli.md)
 - [Compared with drizzle-seed and your own script](./docs/comparison.md)
 - [Cloudflare D1 & Durable Objects](./docs/cloudflare-d1.md)

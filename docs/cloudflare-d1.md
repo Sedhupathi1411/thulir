@@ -104,14 +104,14 @@ try {
 }
 ```
 
-Apply your D1 migrations and run the seed script:
+Apply your D1 migrations and run the seed script. `tsx` runs TypeScript files and finds imports without a file extension, which plain `node` does not:
 
 ```bash
 # Apply local D1 migrations
 npx wrangler d1 migrations apply DB --local
 
-# Seed local D1 (Node 22.18+)
-node scripts/seed.ts
+# Seed local D1
+npx tsx scripts/seed.ts
 ```
 
 ::: info Also seeding `dev` or `staging`?
@@ -181,10 +181,10 @@ try {
 npx wrangler d1 migrations apply DB --remote --env staging
 
 # Seed local D1 (no argument)
-node scripts/seed.ts
+npx tsx scripts/seed.ts
 
 # Seed the staging environment
-node scripts/seed.ts staging
+npx tsx scripts/seed.ts staging
 ```
 
 ::: tip Using a different dataset size per environment

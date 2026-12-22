@@ -163,6 +163,17 @@ function hasUniqueKey(table: TableMeta): boolean {
   );
 }
 
+/** Whether the database rejects two rows with the same values in exactly these columns. */
+function isUniqueKey(table: TableMeta, props: readonly string[]): boolean {
+  const wanted = [...props].sort().join();
+  const keys = [
+    ...table.columns.filter((c) => c.unique || c.primaryKey).map((c) => [c.propertyName]),
+    ...(table.compositeUniqueKeys ?? []),
+    ...(table.compositePrimaryKey ? [table.compositePrimaryKey] : []),
+  ];
+  return keys.some((key) => [...normalizeColumnPropNames(table, key)].sort().join() === wanted);
+}
+
 function collectCandidateMatchColumnSets(
   table: TableMeta,
   items: readonly PreparedRowItem[],
@@ -573,12 +584,15 @@ export async function executePlan(
         };
 
         const isSkipMode = options?.mode === 'skipExisting';
-        const matchBy = insertItems[0]?.spec.factory?.matchBy ?? [];
+        const matchBy = normalizeColumnPropNames(
+          table,
+          insertItems[0]?.spec.factory?.matchBy ?? [],
+        );
         const isProtectedByDb = hasUniqueKey(table);
-        if (isSkipMode && !isProtectedByDb && matchBy.length > 0) {
-          // ON CONFLICT cannot see duplicates here, so look for the rows before inserting
+        if (isSkipMode && matchBy.length > 0 && !isUniqueKey(table, matchBy)) {
+          // ON CONFLICT cannot see these duplicates, so look for the rows before inserting
           const candidates = new Set(insertItems);
-          await useExistingRows(candidates, normalizeColumnPropNames(table, matchBy));
+          await useExistingRows(candidates, matchBy);
           insertItems.splice(0, insertItems.length, ...candidates);
         }
 

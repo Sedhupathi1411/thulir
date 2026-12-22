@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "wrangler dev --var SEED_TARGET:local",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "seed:local": "node scripts/seed-local.ts",
+    "seed:local": "node scripts/seed.ts",
+    "seed:staging": "node scripts/seed.ts staging",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
