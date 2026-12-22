@@ -36,7 +36,7 @@ When no override, factory, matcher, or dataset claims a column, `resolveBuiltinR
 
 Thulir reads your constraints from the Drizzle schema and generates rows the database accepts:
 
-- **CHECK constraints**: comparisons, `IN`, `BETWEEN`, `LIKE`, regular expressions, `IS NULL`, `CASE`, and common functions such as `length()`, `lower()` and `num_nonnulls()`. If a check says a row belongs to a user *or* an organization, Thulir links one of them.
+- **CHECK constraints**: comparisons, `IN`, `BETWEEN`, `LIKE`, regular expressions, `IS NULL`, `CASE`, and common functions such as `length()`, `lower()` and `num_nonnulls()`. If a check says a row belongs to a user _or_ an organization, Thulir links one of them.
 - **Unique keys** over one or several columns.
 - **Sizes**: `varchar(n)`, `numeric(p, s)`, and keys that are referenced by a shorter column.
 

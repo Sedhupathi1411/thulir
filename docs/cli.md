@@ -1,6 +1,6 @@
 # CLI Reference (`thulir`)
 
-The `thulir` CLI runs in Node.js (`>= 20`) and auto-discovers your seed entry, `./factories`, `./scenarios`, and Drizzle `db` export.
+The `thulir` CLI runs in Node.js (22.18 or newer) and auto-discovers your seed entry, `./factories`, `./scenarios`, and Drizzle `db` export.
 
 ---
 

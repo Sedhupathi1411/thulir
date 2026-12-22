@@ -5,6 +5,7 @@
 - [Getting Started](./getting-started.md) — Day-1 single file → Day-60 modular `src/seed/` layout
 - [Plans, Scenarios & Tests](./plans-and-scenarios.md) — `forEach`, scoped FK inheritance, M:N `connect`, `pickFrom`, `fillRemaining`, circular FKs, `withTestPlan`
 - [Factories, Matchers & Datasets](./customizing-data.md) — `defineFactory`, traits, project-wide `matchers`, and column-bound `defineDataset`
+- [Seeding a Shared Staging Database](./staging.md) — `skipExisting`, naming databases, running from CI
 - [CLI Reference](./cli.md) — `thulir run` (`--dry-run`), `validate`, `inspect`, auto-discovery, production guard
 - [Cloudflare Workers: D1 & Durable Object SQLite](./cloudflare-d1.md) — `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`, and per-tenant DO SQLite seeding
 

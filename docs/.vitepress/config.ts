@@ -4,7 +4,7 @@ import llmstxt from 'vitepress-plugin-llms';
 export default defineConfig({
   title: 'Thulir (துளிர்)',
   description:
-    'Deterministic, git-branch-safe database seeding and test factories for TypeScript ORMs.',
+    'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
   cleanUrls: true,
   lastUpdated: true,
 
@@ -27,7 +27,7 @@ export default defineConfig({
       {
         property: 'og:description',
         content:
-          'Deterministic, git-branch-safe database seeding and test factories for TypeScript ORMs.',
+          'Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite.',
       },
     ],
   ],
@@ -53,6 +53,7 @@ export default defineConfig({
           { text: 'Getting Started', link: '/getting-started' },
           { text: 'Plans, Scenarios & Tests', link: '/plans-and-scenarios' },
           { text: 'Factories, Matchers & Datasets', link: '/customizing-data' },
+          { text: 'Shared Staging Databases', link: '/staging' },
           { text: 'CLI Reference', link: '/cli' },
           { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
         ],

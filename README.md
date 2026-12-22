@@ -1,112 +1,130 @@
 # Thulir (துளிர்)
 
-**Deterministic, git-branch-safe database seeding and test factories for TypeScript ORMs.**
+**Fill your dev and staging databases with realistic data that stays the same for everyone.**
 
-Thulir lets you write one relational data story for local development, staging databases, and isolated integration tests — with **zero seed lockfiles**, **zero boilerplate factories for simple tables**, and a **zero-Node-API core** that runs identically in Node.js, Bun, Deno, and Cloudflare Workers (`workerd`).
+Thulir reads your [Drizzle](https://orm.drizzle.team) schema and generates connected, believable rows. Run it on your laptop, on a teammate's machine or on staging: same seed, same users, same ids.
 
-> **v1 ORM support:** Drizzle ORM on Postgres (including Neon, Supabase and Hyperdrive) and SQLite (including Turso, Cloudflare D1 and Durable Objects).
+```ts
+plan.addMany(schema.users, 50);
+```
 
----
+That is enough. Names match emails, foreign keys point at real rows, and unique and CHECK constraints hold.
 
-## Why Thulir?
+> **Status:** early release. Supports Drizzle on **Postgres** and **SQLite**. The API may still change before 1.0.
 
-- **Local == Staging Parity without Lockfiles**: Every cell derives its own isolated PRNG seed from `(rootSeed, rowPath, table, column)` using pure-JS 64-bit FNV-1a + SplitMix64. Adding columns, tables, or named cohorts on diverging git branches merges with **zero drift** on existing data.
-- **Zero-Factory Day 1**: Pass raw Drizzle tables directly (`plan.addMany(users, 10)`). Built-in coherent heuristics align `firstName`/`lastName` → `email`/`username`, `name` → `slug`, `updatedAt >= createdAt`, `endsAt > startsAt`, and lifecycle timestamps automatically.
-- **Lazy Cell DAG (`row`, `related()`, `children()`)**: Compute values in memory before SQL starts — 1:1 peers regardless of FK direction, multi-hop ancestor lookups, child-to-parent aggregates (`orders.totalCents`), async helpers behind sync Proxies (Suspense replay), and cell-level `CellCycleError` diagnostics.
-- **Dataset-Free Correlated Data (`defineDataset`)**: Bind real arrays, JSON imports (`with { type: 'json' }`), async loaders, or library pickers directly to Drizzle columns with compile-time type safety and automatic override filtering.
-- **Stateless Staging Sync (`mode: 'skipExisting'`)**: Hydrates pre-existing rows via `matchBy` / unique constraints / PKs so child tables link cleanly without overwriting human edits in staging.
-- **Transactional Test Isolation (`withTestPlan`)**: Auto-synthesizes missing parent chains (`plan.add(orderItems)`), runs assertions inside a transaction, and rolls back automatically.
-- **Edge & Serverless Native**: `@thulir/core` and `@thulir/drizzle` compile with `"types": []` (no `node:fs` or `node:crypto`), respect `dbLimits: { maxParams: 100 }` for Cloudflare D1, and handle non-transactional / sync-only drivers (`d1`, `durable-sqlite`, `neon-http`) automatically.
+## Why use it
 
----
+- **Everyone sees the same data.** "Look at order 42" means the same order on every machine.
+- **Branches do not disturb each other.** Adding a table, a column or more rows leaves the existing rows as they are. One shared `faker.seed()` cannot do this: any new call shifts everything after it.
+- **Safe on shared staging.** `skipExisting` adds what is missing and never touches rows your team has edited.
+- **Hard to wipe the wrong database.** `reset` refuses a remote database until you name it.
+- **Little to maintain.** Most tables need no setup, so a schema change rarely breaks the seed.
+- **Works in tests too.** `withTestPlan` creates the rows a test needs, including their parents, and rolls back afterwards.
 
-## Install
+## Quickstart
+
+You need Node.js 22.18 or newer, and a project with a Drizzle schema.
+
+**1. Install**
 
 ```bash
 npm install -D thulir
-# drizzle-orm is a peer dependency (>= 0.30.0)
 ```
 
----
-
-## 60-Second Quickstart
+**2. Create `src/seed.ts`** next to your existing `db` and schema files:
 
 ```ts
-// src/seed.ts
-import { createThulir, defineFactory } from 'thulir/drizzle';
+import { createThulir } from 'thulir/drizzle';
+import { db } from './db';
 import * as schema from './db/schema';
 
-const userFactory = defineFactory(schema.users, {
-  matchBy: schema.users.email,
-  columns: { role: 'member', status: 'active' },
-  traits: {
-    admin: { role: 'admin' },
-    suspended: { status: 'suspended' },
-  },
-});
+export const thulir = createThulir({ schema });
 
-export const thulir = createThulir({
-  schema,
-  referenceDate: '2025-01-01T00:00:00.000Z',
-  factories: [userFactory],
-});
-
-export const localDev = thulir.defineScenario('local-dev', { seed: 'v1' }, (plan) => {
+export const dev = thulir.defineScenario('dev', { seed: 'v1' }, (plan) => {
   const acme = plan.add(schema.organizations, { slug: 'acme', name: 'Acme Corp' });
-  const admin = plan.add(userFactory.traits.admin, { orgId: acme, email: 'admin@acme.com' });
-  const members = plan.addMany(userFactory, 5, { orgId: acme });
-
-  // Scoped FK inheritance binds `assigneeId` automatically inside forEach
-  plan.forEach([admin, members], () => {
-    plan.addMany(schema.tasks, { min: 1, max: 4 }, { orgId: acme });
-  });
+  plan.addMany(schema.users, 10, { orgId: acme });
 });
 
-// Seed local DB:
-await thulir.runScenario(db, localDev, { mode: 'reset' });
+export { db };
 ```
 
-And in tests, reuse the exact same factories with automatic rollback and parent synthesis:
+**3. Preview, then seed**
+
+```bash
+npx thulir run dev --dry-run --show-samples   # writes nothing
+npx thulir run dev --mode reset               # clears your tables, then seeds
+```
+
+Run the last command again and you get exactly the same rows.
+
+Not sure what Thulir makes of your columns? `npx thulir inspect` lists each one and how it will be filled. It needs no setup.
+
+## Add your own rules
 
 ```ts
-// src/app.test.ts
-await thulir.withTestPlan(db, { seed: 'suspended-test' }, async (tx, plan) => {
-  // Auto-synthesizes parent organization on push() and rolls back after assertions
-  const user = plan.add(userFactory.traits.suspended);
-  const seeded = await plan.push();
-
-  const res = await app.request(`/users/${seeded.get(user).id}/tasks`, { method: 'POST' });
-  expect(res.status).toBe(403);
+const userFactory = defineFactory(schema.users, {
+  columns: {
+    plan: 'free',
+    handle: ({ row }) => `@${row.username}`,
+  },
+  traits: { admin: { role: 'admin' } },
 });
+
+plan.add(userFactory.traits.admin, { email: 'admin@acme.test' });
 ```
 
----
+Rules can also cover every table at once (`matchers`), or draw from real lists such as cities (`defineDataset`). See [Factories, Matchers & Datasets](./docs/customizing-data.md).
+
+## Seed a shared staging database
+
+```bash
+npx thulir run staging --mode skipExisting
+```
+
+Rows that exist are kept, including manual edits. New rows link to the ones already there. The [staging guide](./docs/staging.md) covers setup, protecting production, and running it from CI.
+
+## Use it in tests
+
+```ts
+await thulir.withTestPlan(db, async (tx, plan) => {
+  const order = plan.add(schema.orders, { status: 'paid' }); // its customer is created too
+  const seeded = await plan.push();
+
+  expect(await refund(tx, seeded.get(order).id)).toBe('refunded');
+}); // everything is rolled back
+```
+
+## Supported databases
+
+| Database                                         | Transactions | Notes                                                       |
+| ------------------------------------------------ | ------------ | ----------------------------------------------------------- |
+| Postgres, Supabase, Neon (WebSocket), Hyperdrive | Yes          | Tested with `pg`, `postgres.js`, Neon and PGlite drivers    |
+| Neon HTTP                                        | No           | No `withTestPlan`                                           |
+| SQLite, Turso / libSQL, Bun                      | Yes          |                                                             |
+| Cloudflare D1, Durable Objects                   | No           | No `withTestPlan`. See the [guide](./docs/cloudflare-d1.md) |
+
+Without transactions, a seed that fails half-way leaves the rows it already wrote. Drizzle ORM 0.36.4 and newer is supported, including the 1.0 release candidate. MySQL is not supported yet.
+
+## Known limits
+
+- **Made for thousands of rows, not millions.** All rows are built in memory, at about 3,000 per second.
+- **Constraints must be in your Drizzle schema.** Thulir cannot see triggers, or constraints that exist only in the database.
+- **A few constraints need your help**, such as a CHECK that looks inside JSON. The database rejects those rows until you set the column in a factory.
+- **Values are plausible, not meaningful.** Columns that only make sense in your domain get placeholder text. `npx thulir inspect --low-only` lists them.
+- **`skipExisting` needs something to recognise a row by**: a unique column or `matchBy`. It tells you which tables have neither.
+- **Upgrading Thulir can change generated values.** Pin the version if you depend on exact ones.
 
 ## Documentation
 
-| Guide                                                        | Covers                                                                                            |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| [Getting Started](./docs/getting-started.md)                 | Day-1 single file → Day-60 modular `src/seed/` layout                                             |
-| [Plans & Scenarios](./docs/plans-and-scenarios.md)           | `forEach`, scoped FKs, `connect` (M:N), `pickFrom`, `fillRemaining`, circular FKs, `withTestPlan` |
-| [Factories, Matchers & Datasets](./docs/customizing-data.md) | `defineFactory`, traits, `matchers`, `defineDataset`, `related()`, `children()`                   |
-| [CLI Reference](./docs/cli.md)                               | `thulir run` (`--dry-run`), `validate`, `inspect`, auto-discovery, production guard               |
-| [Cloudflare D1 & DO SQLite](./docs/cloudflare-d1.md)         | `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`, Durable Object SQLite per-tenant seeding    |
-| [Determinism & Staging](./docs/determinism-and-staging.md)   | HD seed derivation, git merge safety, `referenceDate`, seed rotation, `mode: 'skipExisting'`      |
-| [Data Engine & Cell DAG](./docs/data-engine.md)              | Under the hood: precedence stack, heuristics, 3-state Cell DAG, `CellCycleError`, async replay    |
+- [Getting Started](./docs/getting-started.md)
+- [Plans, Scenarios & Tests](./docs/plans-and-scenarios.md)
+- [Factories, Matchers & Datasets](./docs/customizing-data.md)
+- [Shared Staging Databases](./docs/staging.md)
+- [CLI Reference](./docs/cli.md)
+- [Cloudflare D1 & Durable Objects](./docs/cloudflare-d1.md)
+- [How it stays deterministic](./docs/determinism-and-staging.md) and [how values are generated](./docs/data-engine.md)
 
----
-
-## Examples
-
-| Example                                                                                | Runtime & Database                            | Highlights                                                                |
-| -------------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------- |
-| [`examples/hono-drizzle`](./examples/hono-drizzle)                                     | Node.js + `node:sqlite`                       | Zero-infra starter, `withTestPlan`, `orgGeoDataset` JSON import, CLI      |
-| [`examples/cloudflare-d1`](./examples/cloudflare-d1)                                   | Cloudflare Workers + D1                       | `drizzle-orm/d1`, `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`    |
-| [`examples/cloudflare-d1-do`](./examples/cloudflare-d1-do)                             | Cloudflare Workers + D1 + DO SQLite           | Global D1 orgs + per-org `WorkspaceDO` (`drizzle-orm/durable-sqlite`)     |
-| [`examples/cloudflare-postgres-hyperdrive`](./examples/cloudflare-postgres-hyperdrive) | Cloudflare Workers + Hyperdrive + Postgres 17 | `drizzle-orm/postgres-js`, Docker Compose, `withTestPlan`, `skipExisting` |
-| [`examples/cloudflare-postgres-neon`](./examples/cloudflare-postgres-neon)             | Cloudflare Workers + Neon Serverless          | `neon-http` + `neon-serverless` Pool, Docker Compose Postgres + `wsproxy` |
-
----
+Runnable projects are in [`examples/`](./examples): Hono with SQLite, Cloudflare D1, Durable Objects, Hyperdrive and Neon.
 
 ## License
 

@@ -66,6 +66,8 @@ Rotate generated values intentionally at any granularity without touching other 
 
 ## Seed Modes & Stateless Staging Sync (`mode: 'skipExisting'`)
 
+Setting up a shared database? Follow [Seeding a Shared Staging Database](./staging.md). This section explains how the modes work.
+
 | Mode             | Behavior                                                                                                                                                                | Best For                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | `'reset'`        | Clears tables in reverse topo order (nulling nullable cycle FKs first), then seeds cleanly                                                                              | Local development, ephemeral preview DBs |

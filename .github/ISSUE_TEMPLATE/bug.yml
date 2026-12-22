@@ -1,0 +1,33 @@
+name: Something does not work
+description: A seed that fails, or data that looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: schema
+    attributes:
+      label: The Drizzle tables involved
+      description: The smallest part of your schema that shows the problem. Rename anything private.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: seed
+    attributes:
+      label: The seed code or command
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what you expected
+      description: Include the full error message. Remove passwords from connection strings.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: thulir 0.1.0, drizzle-orm 0.45.4, Neon (neon-serverless), Node 24
+    validations:
+      required: true

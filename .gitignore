@@ -11,3 +11,6 @@ coverage/
 .wrangler/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+
+# Written from README.md by scripts/npm-readme.mjs when packing
+packages/thulir/README.md
