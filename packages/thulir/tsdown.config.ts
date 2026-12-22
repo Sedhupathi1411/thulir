@@ -7,11 +7,8 @@ export default defineConfig([
       drizzle: 'src/drizzle.ts',
     },
     format: ['esm'],
-    dts: {
-      tsc: {
-        eager: true,
-      },
-    },
+    dts: true,
+    tsconfig: 'tsconfig.build.json',
     clean: true,
     deps: {
       alwaysBundle: ['@thulir/core', '@thulir/drizzle'],

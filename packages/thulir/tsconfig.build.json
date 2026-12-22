@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Resolve workspace packages to source, not node_modules links, so declarations can be
+    // emitted lazily. Eager emit needs more than Node's default 2 GB heap on small machines.
+    "paths": {
+      "@thulir/core": ["../core/src/index.ts"],
+      "@thulir/drizzle": ["../drizzle/src/index.ts"],
+      "@thulir/cli": ["../cli/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}
