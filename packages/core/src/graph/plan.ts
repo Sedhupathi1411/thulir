@@ -14,7 +14,8 @@ import {
   deriveCountSeed,
   type SeedValue,
 } from '../seed/hash.ts';
-import { type CountSpec, createPrng, pickDeterministic, resolveCount } from '../seed/prng.ts';
+import { type CountSpec, createPrng, resolveCount } from '../seed/prng.ts';
+import { createStableKey, pickStable, type StableKey } from '../seed/stable-pick.ts';
 import {
   type ConnectPlanNode,
   type ExpandedPlan,
@@ -1186,6 +1187,17 @@ export function expandPlan(
     return result;
   };
 
+  const stableKeys = new Map<string, StableKey>();
+  /** Identifies a row by its path, so picks survive rows being added around it. */
+  const stableKeyOf = (rowId: string): StableKey => {
+    let key = stableKeys.get(rowId);
+    if (!key) {
+      key = createStableKey(rowsById.get(rowId)?.rowPath ?? rowId);
+      stableKeys.set(rowId, key);
+    }
+    return key;
+  };
+
   const buildRowEdgesAndOverrides = (
     table: TableMeta,
     overrides: Readonly<Record<string, unknown>>,
@@ -1292,7 +1304,7 @@ export function expandPlan(
           }
         }
 
-        const targetRowId = pickDeterministic(pool, pickSeed);
+        const targetRowId = pickStable(pool, 1, pickSeed, stableKeyOf)[0] as string;
         if (requireDistinct) {
           let used = usedUniqueFkTargets.get(uniqueKey);
           if (!used) {
@@ -1569,10 +1581,7 @@ export function expandPlan(
         return !existingJoinPairs.has(pairKey);
       });
 
-      const pickedRights = prng.sampleDistinct(
-        eligibleRights,
-        Math.min(desiredCount, eligibleRights.length),
-      );
+      const pickedRights = pickStable(eligibleRights, desiredCount, connectSeed, stableKeyOf);
 
       for (let j = 0; j < pickedRights.length; j++) {
         const rightRowId = pickedRights[j] as string;

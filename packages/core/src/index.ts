@@ -150,9 +150,7 @@ export {
   createPrng,
   DEFAULT_REFERENCE_DATE,
   type Prng,
-  pickDeterministic,
   type ReferenceDateInput,
   resolveCount,
   resolveReferenceDate,
-  sampleDistinctDeterministic,
 } from './seed/prng.ts';

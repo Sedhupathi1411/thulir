@@ -140,15 +140,3 @@ export function resolveCount(count: CountSpec, seed: number): number {
   }
   return createPrng(seed).int(count.min, count.max);
 }
-
-export function pickDeterministic<T>(items: readonly T[], seed: number): T {
-  return createPrng(seed).pick(items);
-}
-
-export function sampleDistinctDeterministic<T>(
-  items: readonly T[],
-  count: number,
-  seed: number,
-): readonly T[] {
-  return createPrng(seed).sampleDistinct(items, count);
-}

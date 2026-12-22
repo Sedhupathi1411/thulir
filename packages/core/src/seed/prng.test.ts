@@ -3,10 +3,8 @@ import {
   createCellFaker,
   createPrng,
   DEFAULT_REFERENCE_DATE,
-  pickDeterministic,
   resolveCount,
   resolveReferenceDate,
-  sampleDistinctDeterministic,
 } from './prng.ts';
 
 describe('deterministic PRNG & isolated Faker', () => {
@@ -48,15 +46,15 @@ describe('deterministic PRNG & isolated Faker', () => {
 
   it('picks and samples distinct elements without mutating source arrays', () => {
     const items = ['a', 'b', 'c', 'd', 'e'] as const;
-    expect(pickDeterministic(items, 77)).toBe(pickDeterministic(items, 77));
+    expect(createPrng(77).pick(items)).toBe(createPrng(77).pick(items));
 
-    const s1 = sampleDistinctDeterministic(items, 3, 77);
-    const s2 = sampleDistinctDeterministic(items, 3, 77);
+    const s1 = createPrng(77).sampleDistinct(items, 3);
+    const s2 = createPrng(77).sampleDistinct(items, 3);
     expect(s1).toEqual(s2);
     expect(s1).toHaveLength(3);
     expect(new Set(s1).size).toBe(3);
     // Clamps safely if count exceeds items length
-    expect(sampleDistinctDeterministic(items, 10, 77)).toHaveLength(5);
+    expect(createPrng(77).sampleDistinct(items, 10)).toHaveLength(5);
     // Does not mutate source
     expect(items).toEqual(['a', 'b', 'c', 'd', 'e']);
   });

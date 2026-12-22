@@ -21,6 +21,10 @@ Because each seed is independent:
 - Adding a new table or `plan.group('branch-b', ...)` cohort in any order never mutates pre-existing cohorts.
 - Merging Branch A + Branch B preserves every existing row AND both branches' newly added rows byte-for-byte.
 
+### When you add parent rows
+
+`plan.pickFrom` and `plan.connect` choose rows by their identity, not by their position in the list. Growing a batch from 10 to 11 users moves about 1 in 11 existing links, and only to the new user. Everything else stays where it was. Removing a user only moves the links that pointed to them.
+
 ---
 
 ## Stable Addressing: Auto-Anchoring & `plan.group()`
