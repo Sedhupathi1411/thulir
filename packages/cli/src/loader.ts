@@ -91,6 +91,31 @@ const IGNORED_FILE_PATTERN = /(\.(test|spec|d)\.(ts|mts|js|mjs)$|^_)/i;
 
 let tsResolveHookRegistered = false;
 
+/** Syntax that Node cannot simply strip. A wrong match is harmless: the compiler handles all of it. */
+const NEEDS_COMPILER =
+  /\b(?:enum|namespace|module)\s+[\w$]|^\s*@\w|constructor\s*\([^)]*\b(?:public|private|protected|readonly)\s/m;
+
+function projectFilePath(url: string): string | undefined {
+  return url.startsWith('file://') && !url.includes('/node_modules/')
+    ? fileURLToPath(url)
+    : undefined;
+}
+
+/** `import x`, `import {`, `import 'x'` or `export` at the start of a line, but not `import(...)`. */
+const ESM_SYNTAX = /^\s*(?:import\s*(?:[\w$*{]|['"])|export\s*[\w{*])/m;
+
+/**
+ * `npm init` writes `"type": "commonjs"`, so Node would refuse `import` in the project's files. The
+ * app's bundler accepts it regardless of that field, and so does Thulir.
+ */
+function moduleFormatFor(filePath: string, format: string | null | undefined): string | undefined {
+  // Files that the resolve hook found itself come without a format
+  if (format && !format.startsWith('commonjs')) return undefined;
+  if (!/\.(js|ts)$/.test(filePath)) return undefined;
+  if (!ESM_SYNTAX.test(readFileSync(filePath, 'utf8'))) return undefined;
+  return filePath.endsWith('.ts') ? 'module-typescript' : 'module';
+}
+
 interface NodeResolveContext {
   readonly parentURL?: string;
 }
@@ -280,16 +305,50 @@ function resolveTsconfigPathAlias(specifier: string, parentDir: string): string 
   return undefined;
 }
 
-function loadTypeScriptCompiler(fromFilePath: string): TypeScriptCompilerLike | undefined {
-  for (const base of [fromFilePath, import.meta.url]) {
-    try {
-      const req = nodeModule.createRequire(base);
-      const ts = req('typescript') as TypeScriptCompilerLike;
-      if (ts && typeof ts.transpileModule === 'function') {
-        return ts;
+interface EsbuildLike {
+  transformSync(
+    input: string,
+    options: { readonly loader: 'ts'; readonly target: string; readonly sourcefile: string },
+  ): { readonly code: string };
+}
+
+function tryRequire(from: string, ...packages: readonly string[]): unknown {
+  try {
+    let req = nodeModule.createRequire(from);
+    for (const name of packages.slice(0, -1)) req = nodeModule.createRequire(req.resolve(name));
+    return req(packages.at(-1) ?? '');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Uses the project's own compiler: TypeScript up to version 6, or else esbuild, which `drizzle-kit`
+ * and many other tools bring along. TypeScript 7 can no longer compile a single file.
+ */
+function transpileTypeScript(filePath: string, source: string): string | undefined {
+  for (const from of [filePath, import.meta.url]) {
+    const ts = tryRequire(from, 'typescript') as TypeScriptCompilerLike | undefined;
+    if (typeof ts?.transpileModule === 'function') {
+      return ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        fileName: filePath,
+      }).outputText;
+    }
+    for (const route of [
+      ['esbuild'],
+      ['drizzle-kit', 'esbuild'],
+      ['tsx', 'esbuild'],
+      ['vite', 'esbuild'],
+    ]) {
+      const esbuild = tryRequire(from, ...route) as EsbuildLike | undefined;
+      if (typeof esbuild?.transformSync === 'function') {
+        return esbuild.transformSync(source, {
+          loader: 'ts',
+          target: 'es2022',
+          sourcefile: filePath,
+        }).code;
       }
-    } catch {
-      // Try next resolution root
     }
   }
   return undefined;
@@ -346,31 +405,18 @@ export function ensureTsResolveHook(): void {
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
-      try {
-        return nextLoad(url, context);
-      } catch (err) {
-        const code = (err as { code?: string } | null)?.code;
-        if (code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX' && url.startsWith('file://')) {
-          const filePath = fileURLToPath(url);
-          const ts = loadTypeScriptCompiler(filePath);
-          if (ts) {
-            const source = readFileSync(filePath, 'utf8');
-            const transpiled = ts.transpileModule(source, {
-              compilerOptions: {
-                module: ts.ModuleKind.ESNext,
-                target: ts.ScriptTarget.ES2022,
-              },
-              fileName: filePath,
-            });
-            return {
-              format: 'module',
-              source: transpiled.outputText,
-              shortCircuit: true,
-            };
-          }
+      const filePath = projectFilePath(url);
+      const format = filePath ? moduleFormatFor(filePath, context.format) : undefined;
+      if (filePath?.endsWith('.ts') && (format ?? context.format) !== 'commonjs-typescript') {
+        const source = readFileSync(filePath, 'utf8');
+        const transpiled = NEEDS_COMPILER.test(source)
+          ? transpileTypeScript(filePath, source)
+          : undefined;
+        if (transpiled !== undefined) {
+          return { format: 'module', source: transpiled, shortCircuit: true };
         }
-        throw err;
       }
+      return nextLoad(url, format ? { ...context, format } : context);
     },
   });
 }

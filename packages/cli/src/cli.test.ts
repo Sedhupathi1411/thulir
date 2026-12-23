@@ -229,39 +229,42 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
     }
   });
 
-  it('loads schemas containing TypeScript enums and tsconfig.json path aliases under native Node', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'thulir-cli-enum-alias-'));
+  it.each([undefined, 'module', 'commonjs'])(
+    'loads TypeScript enums and tsconfig.json path aliases under native Node, with package type %s',
+    async (type) => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'thulir-cli-enum-alias-'));
 
-    try {
-      const sqliteCore = path.resolve(
-        import.meta.dirname,
-        '../../drizzle/node_modules/drizzle-orm/sqlite-core/index.js',
-      );
-      const cliEntry = path.resolve(import.meta.dirname, './index.ts');
-      await mkdir(path.join(tmpDir, 'lib/db'), { recursive: true });
-      await writeFile(
-        path.join(tmpDir, 'tsconfig.json'),
-        JSON.stringify({
-          compilerOptions: {
-            baseUrl: '.',
-            paths: {
-              '@/*': ['./*'],
+      try {
+        const sqliteCore = path.resolve(
+          import.meta.dirname,
+          '../../drizzle/node_modules/drizzle-orm/sqlite-core/index.js',
+        );
+        const cliEntry = path.resolve(import.meta.dirname, './index.ts');
+        if (type) await writeFile(path.join(tmpDir, 'package.json'), JSON.stringify({ type }));
+        await mkdir(path.join(tmpDir, 'lib/db'), { recursive: true });
+        await writeFile(
+          path.join(tmpDir, 'tsconfig.json'),
+          JSON.stringify({
+            compilerOptions: {
+              baseUrl: '.',
+              paths: {
+                '@/*': ['./*'],
+              },
             },
-          },
-        }),
-      );
-      await writeFile(
-        path.join(tmpDir, 'lib/db/enums.ts'),
-        `
+          }),
+        );
+        await writeFile(
+          path.join(tmpDir, 'lib/db/enums.ts'),
+          `
         export enum ActivityKind {
           SIGN_IN = 'SIGN_IN',
           SIGN_OUT = 'SIGN_OUT',
         }
         `,
-      );
-      await writeFile(
-        path.join(tmpDir, 'lib/db/schema.ts'),
-        `
+        );
+        await writeFile(
+          path.join(tmpDir, 'lib/db/schema.ts'),
+          `
         import { sqliteTable, text } from ${JSON.stringify(sqliteCore)};
         import { ActivityKind } from '@/lib/db/enums';
 
@@ -276,27 +279,28 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
           CLOSED = 'CLOSED',
         }
         `,
-      );
-      await writeFile(
-        path.join(tmpDir, 'drizzle.config.ts'),
-        `export default { schema: './lib/db/schema.ts', dialect: 'sqlite' };\n`,
-      );
+        );
+        await writeFile(
+          path.join(tmpDir, 'drizzle.config.ts'),
+          `export default { schema: './lib/db/schema.ts', dialect: 'sqlite' };\n`,
+        );
 
-      const { stdout } = await execFileAsync(process.execPath, [
-        '--input-type=module',
-        '-e',
-        `import { runCli } from ${JSON.stringify(cliEntry)}; process.exit(await runCli(['inspect', '--json', '--cwd', ${JSON.stringify(tmpDir)}]));`,
-      ]);
-      const report = JSON.parse(stdout) as {
-        totalColumns: number;
-        highConfidenceCount: number;
-        lowConfidenceCount: number;
-      };
-      expect(report.totalColumns).toBe(3);
-      expect(report.highConfidenceCount).toBe(3);
-      expect(report.lowConfidenceCount).toBe(0);
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true });
-    }
-  });
+        const { stdout } = await execFileAsync(process.execPath, [
+          '--input-type=module',
+          '-e',
+          `import { runCli } from ${JSON.stringify(cliEntry)}; process.exit(await runCli(['inspect', '--json', '--cwd', ${JSON.stringify(tmpDir)}]));`,
+        ]);
+        const report = JSON.parse(stdout) as {
+          totalColumns: number;
+          highConfidenceCount: number;
+          lowConfidenceCount: number;
+        };
+        expect(report.totalColumns).toBe(3);
+        expect(report.highConfidenceCount).toBe(3);
+        expect(report.lowConfidenceCount).toBe(0);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

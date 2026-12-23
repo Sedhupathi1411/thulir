@@ -131,7 +131,7 @@ The CLI registers lightweight Node ESM hooks so modern TypeScript projects load 
 
 - `"moduleResolution": "Bundler"` extensionless relative `.ts` imports and TypeScript `.js`-to-`.ts` imports
 - `tsconfig.json` `paths` aliases (such as `@/*`)
-- TypeScript syntax unsupported by Node's strip-only mode (such as `enum` and `namespace`), automatically transpiled via your workspace's `typescript` compiler
+- TypeScript syntax unsupported by Node's strip-only mode (such as `enum` and `namespace`), compiled with your project's own `typescript` (up to version 6) or `esbuild`, which `drizzle-kit` 0.x includes. With neither, install `esbuild` as a dev dependency
 - Clean process exit after `thulir run` even when pooled drivers (`postgres.js`, `pg`) hold open sockets
 
 ---

@@ -73,6 +73,11 @@ export function describeFailure(
   const lines = [formatError(err)];
   const location = findProjectLocation(err, options.cwd);
   if (location) lines.push(`At: ${location}`);
+  if ((err as { code?: unknown }).code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
+    lines.push(
+      'Node cannot run this TypeScript syntax by itself. Install "esbuild" as a dev dependency and Thulir will use it.',
+    );
+  }
   if (LOOKS_LIKE_MISSING_ENV.test(err.message)) {
     lines.push(
       options.envFiles.length > 0

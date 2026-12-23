@@ -84,6 +84,15 @@ function createTables(): void {
   sqlite.close();
 }
 
+it('works in a project that npm init marked as commonjs', async () => {
+  vi.stubEnv(VARIABLE, 'app.db');
+  await writeShop({ before: "import { label } from './label'; void label;" });
+  await write('src/label.ts', "export const label: string = 'a';");
+  await write('package.json', '{ "type": "commonjs" }');
+  createTables();
+  expect(await runInNode('run', 'demo', '--mode', 'append'), shown()).toBe(0);
+});
+
 describe('.env files', () => {
   it('are read, with .env.local before .env', async () => {
     await writeShop({});
