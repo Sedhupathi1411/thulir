@@ -148,38 +148,59 @@ function resolveStringRule(
   );
 }
 
+/** How often a column with a default gets that default. The other rows show what else is possible. */
+const DEFAULT_SHARE = 0.7;
+
 /**
- * The column's own default, as a new row in the app would get. Left out: '' and 0, which mean "not
- * filled in yet", and columns of a unique key, where rows have to differ.
+ * Mostly the column's own default, as a new row in the app would get, and sometimes another value.
+ * Defaults of '' and 0 mean "not filled in yet", and rows of a unique key have to differ, so those
+ * columns are generated as if they had none.
  */
-function resolveDefaultRule(
+function preferDefault(
   table: TableMeta,
   column: ColumnMeta,
-  input: HeuristicInput,
-): InferredColumnRule | undefined {
+  generated: InferredColumnRule,
+): InferredColumnRule {
   const { defaultValue, dataType } = column;
-  if (defaultValue === undefined || defaultValue === '' || column.unique) return undefined;
+  if (defaultValue === undefined || defaultValue === '') return generated;
+  if (column.unique || column.autoIncrement || generated.source === 'foreign_key') return generated;
   const isInKey = [table.compositePrimaryKey ?? [], ...(table.compositeUniqueKeys ?? [])].some(
     (key) => key.includes(column.name) || key.includes(column.propertyName),
   );
-  if (isInKey) return undefined;
+  if (isInKey) return generated;
 
+  /** Other values that are sure to make sense. Without any, every row gets the default. */
+  let other: InferredColumnRule['generate'] | undefined;
+  const pickOther = (choices: readonly string[]): void => {
+    const others = choices.filter((choice) => choice !== defaultValue);
+    if (others.length > 0) other = ({ faker }) => faker.helpers.arrayElement(others);
+  };
   if (dataType.kind === 'enum') {
-    if (!dataType.variants.includes(String(defaultValue))) return undefined;
-  } else if (dataType.kind === 'integer' || dataType.kind === 'decimal') {
-    if (typeof defaultValue !== 'boolean' && !Number(defaultValue)) return undefined;
+    if (!dataType.variants.includes(String(defaultValue))) return generated;
+    pickOther(dataType.variants);
   } else if (dataType.kind === 'string') {
     // Text dates default to things like 'CURRENT_TIMESTAMP', which is no date in the row itself
-    if (resolveStringTemporalHeuristic(input, dataType.maxLength)) return undefined;
-  } else if (dataType.kind !== 'boolean') {
-    return undefined;
+    const key = normalizedColumnKey(column);
+    const input = { table, column, key, tokens: normalizeIdentifierTokens(key) };
+    if (resolveStringTemporalHeuristic(input, dataType.maxLength)) return generated;
+    // A default outside the usual values shows that the app uses different ones
+    if (generated.choices?.includes(String(defaultValue))) pickOther(generated.choices);
+  } else if (dataType.kind === 'integer' || dataType.kind === 'decimal') {
+    if (typeof defaultValue !== 'boolean' && !Number(defaultValue)) return generated;
+    if (generated.confidence === 'high') other = generated.generate;
+  } else if (dataType.kind === 'boolean') {
+    other = generated.generate;
+  } else {
+    return generated;
   }
 
+  const shown = JSON.stringify(defaultValue);
   return {
     confidence: 'high',
     source: 'heuristic',
-    reason: `column default (${JSON.stringify(defaultValue)})`,
-    generate: () => defaultValue,
+    reason: other ? `mostly the column default (${shown})` : `column default (${shown})`,
+    generate: (ctx) =>
+      other && ctx.faker.number.float() >= DEFAULT_SHARE ? other(ctx) : defaultValue,
   };
 }
 
@@ -188,6 +209,10 @@ function resolveDefaultRule(
  * Shared by both runtime datagen and static `inspectSchema` so they never drift.
  */
 export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): InferredColumnRule {
+  return preferDefault(table, column, resolveGeneratedRule(table, column));
+}
+
+function resolveGeneratedRule(table: TableMeta, column: ColumnMeta): InferredColumnRule {
   if (column.foreignKey) {
     return {
       confidence: 'high',
@@ -223,9 +248,6 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     key,
     tokens: normalizeIdentifierTokens(key),
   };
-
-  const defaultRule = resolveDefaultRule(table, column, input);
-  if (defaultRule) return defaultRule;
 
   if (column.dataType.kind === 'enum') {
     return {
@@ -373,10 +395,13 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     };
   }
 
+  const commonRule = resolveCommonHeuristic(input);
+
   if (
     column.dataType.kind === 'string' &&
     typeof column.defaultValue === 'string' &&
-    !column.unique
+    !column.unique &&
+    !commonRule?.choices?.includes(column.defaultValue)
   ) {
     const literalDefault = column.defaultValue;
     return {
@@ -396,7 +421,6 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
     };
   }
 
-  const commonRule = resolveCommonHeuristic(input);
   if (commonRule) return commonRule;
 
   return {

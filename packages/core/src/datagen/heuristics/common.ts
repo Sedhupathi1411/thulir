@@ -166,13 +166,17 @@ function resolveName({ table, key }: HeuristicInput): ((faker: Faker) => string)
   return undefined;
 }
 
+function findWordList(key: string): readonly string[] | undefined {
+  return WORD_LISTS.find(([keys]) => matchesExactOrSuffix(key, keys))?.[1];
+}
+
 function resolveText(input: HeuristicInput): ((faker: Faker) => string) | undefined {
   const { key, table } = input;
   const name = resolveName(input);
   if (name) return name;
 
-  const list = WORD_LISTS.find(([keys]) => matchesExactOrSuffix(key, keys));
-  if (list) return (faker) => faker.helpers.arrayElement(list[1]);
+  const words = findWordList(key);
+  if (words) return (faker) => faker.helpers.arrayElement(words);
 
   if (matchesExactOrSuffix(key, ['domain', 'hostname', 'host'])) {
     return (faker) => faker.internet.domainName();
@@ -306,6 +310,7 @@ export function resolveCommonHeuristic(input: HeuristicInput): InferredColumnRul
   return {
     confidence: 'low',
     source: 'heuristic',
+    choices: resolveName(input) ? undefined : findWordList(input.key),
     reason: `likely text for "${input.key}"`,
     generate: ({ faker, attempt }: InferContext) =>
       attempt > 0

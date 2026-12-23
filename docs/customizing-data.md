@@ -1,6 +1,6 @@
 # Factories, Matchers & Datasets
 
-Out of the box, Thulir fills most columns automatically (`email`, `firstName`, `slug`, `createdAt`, enums, FKs). A column with a fixed default, such as `role: text().default('member')`, gets that default. When you need custom business logic, reusable traits, or real correlated records, use these three building blocks.
+Out of the box, Thulir fills most columns automatically (`email`, `firstName`, `slug`, `createdAt`, enums, FKs). A column with a fixed default, such as `role: text().default('member')`, gets that default in most rows. When you need custom business logic, reusable traits, or real correlated records, use these three building blocks.
 
 ---
 
@@ -59,11 +59,14 @@ export const userFactory = defineFactory(users, {
 ```
 :::
 
-### Varying a Column That Has a Default
+### Columns That Have a Default
 
-Every generated row gets the column's default, as a new row in your app would. To mix values, set the column yourself:
+Most rows get the column's default, and some get another value, so you see both the usual case and the rest. If Thulir cannot tell which other values are valid, all rows get the default. Set the column yourself for a different mix:
 
 ```ts
+// Always the default
+role: 'member',
+// Your own mix
 status: ({ faker }) => faker.helpers.arrayElement(['pending', 'paid', 'shipped']),
 ```
 

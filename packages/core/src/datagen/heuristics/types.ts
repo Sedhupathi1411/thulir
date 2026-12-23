@@ -29,6 +29,8 @@ export interface InferredColumnRule {
   readonly source: BuiltinInferenceSource;
   readonly reason: string;
   readonly generate: (ctx: InferContext) => unknown;
+  /** Set when the rule picks from a fixed list of words. */
+  readonly choices?: readonly string[];
   /** Set on dates that mark when the row came to exist: moves one to `date` or later. */
   readonly moveAfter?: (value: unknown, date: Date, now: Date) => unknown;
 }

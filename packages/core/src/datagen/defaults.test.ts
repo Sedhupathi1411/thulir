@@ -23,16 +23,40 @@ const reason = (col: ColumnMeta, table: Partial<TableMeta> = {}) =>
 
 const role: ColumnDataType = { kind: 'enum', variants: ['admin', 'member'] };
 
+/** How many of 1000 rows get each value. */
+const countValues = (col: ColumnMeta) => {
+  const rule = resolveBuiltinRule({ name: 'users', columns: [col] }, col);
+  const counts = new Map<unknown, number>();
+  for (let seed = 0; seed < 1000; seed++) {
+    const value = rule.generate({ faker: createCellFaker(seed * 7919), attempt: 0 } as never);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return counts;
+};
+
 describe('column defaults', () => {
+  it.each<[string, ColumnDataType, string | number | boolean, number]>([
+    ['role', role, 'member', 700],
+    ['role', { kind: 'string' }, 'member', 700],
+    ['status', { kind: 'string' }, 'pending', 700],
+    ['is_active', { kind: 'boolean' }, true, 850],
+    ['is_admin', { kind: 'boolean' }, false, 850],
+    ['seats', { kind: 'integer' }, 5, 700],
+  ])('are the most common value of %s, not the only one', (name, dataType, value, expected) => {
+    const counts = countValues(column(name, dataType, { defaultValue: value }));
+    expect(counts.get(value)).toBeGreaterThan(expected - 60);
+    expect(counts.get(value)).toBeLessThan(expected + 60);
+    expect(counts.size).toBeGreaterThan(1);
+  });
+
   it.each<[string, ColumnDataType, string | number | boolean]>([
-    ['role', role, 'member'],
-    ['role', { kind: 'string' }, 'member'],
-    ['is_active', { kind: 'boolean' }, true],
-    ['is_admin', { kind: 'boolean' }, false],
-    ['seats', { kind: 'integer' }, 5],
-  ])('are used for %s', (name, dataType, defaultValue) => {
-    const col = column(name, dataType, { defaultValue });
-    expect(reason(col)).toBe(`column default (${JSON.stringify(defaultValue)})`);
+    ['currency', { kind: 'string' }, 'USD'],
+    ['status', { kind: 'string' }, 'queued'],
+    ['level', { kind: 'enum', variants: ['basic'] }, 'basic'],
+    ['is_deleted', { kind: 'boolean' }, false],
+  ])('are the only value of %s when others might be wrong', (name, dataType, value) => {
+    const counts = countValues(column(name, dataType, { defaultValue: value }));
+    expect([...counts.keys()]).toEqual([value]);
   });
 
   it.each<[string, ColumnDataType, string | number]>([

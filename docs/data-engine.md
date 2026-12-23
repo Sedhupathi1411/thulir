@@ -12,7 +12,7 @@ For every cell `(table, column)`, Thulir resolves its generator in exact, predic
 2. **Active Factory & Trait rules** — `defineFactory` and `.traits.*` (rightmost trait wins)
 3. **Project-wide `matchers`** — first matching string, `RegExp`, or `(column, table) => boolean` predicate
 4. **Column-bound `datasets`** — matched via table-scoped predicates from `defineDataset`
-5. **The column's own default** — `text().default('member')` gives `member`
+5. **Mostly the column's own default** — `text().default('member')` gives `member` in about 7 of 10 rows
 6. **Built-in coherent row-level heuristics → SQL type fallback**
 
 Static `thulir inspect` runs the exact same precedence logic so your audit output never drifts from runtime generation.
@@ -24,7 +24,7 @@ Static `thulir inspect` runs the exact same precedence logic so your audit outpu
 When no override, factory, matcher, or dataset claims a column, `resolveBuiltinRule` inspects schema constraints, table context, and sibling columns together. Foreign keys are chosen earlier, while the plan is expanded: see [Links You Leave Out](./plans-and-scenarios.md#links-you-leave-out).
 
 - **Schema constraints & SQL types**: Extracts SQL `CHECK (col IN (...))` enums alongside native Postgres/SQLite enums, formats Postgres string-mode `decimal`/`numeric` values to scale, handles Postgres `.array()` columns (`enum[]`, `uuid[]`, `*_tokens`, `*_urls`, `*_emails`, `tags`/`scopes`/`permissions`), and wires composite foreign keys coherently.
-- **Column defaults**: Uses a fixed `.default(...)` on text, enum, boolean and number columns. Skips `''` and `0`, which usually mean "not filled in yet", and columns of a unique key, where rows have to differ. To vary such a column, give it a rule in a factory.
+- **Column defaults**: A column with a fixed `.default(...)` gets it in about 70% of rows, and booleans in about 85%. The other rows get another enum value, a common word for the column (`role`, `status`, `plan`) or a generated number. When Thulir cannot tell which other values your app accepts, as with `currency: text().default('USD')` or a `status` whose default is not a common word, every row gets the default. Defaults of `''` and `0` are ignored, because they usually mean "not filled in yet", and so are defaults on columns of a unique key.
 - **Table-aware `name`**: `organizations`/`teams` → `company.name()`, `users`/`members` → `person.fullName()`, `products`/`items` → `commerce.productName()`, `projects`/`events`/`workshops`/`tasks`/`tickets`/`rooms` → project/event titles, plus country/state/city tables.
 - **Identity, Auth, SaaS & Billing**: `(firstName, lastName)` → `fullName`, `email`, `username`; `(name | title)` → `slug`; auth columns (`providerId`, `issuer`, `scope`, `passwordHash`, tokens, verification identifiers); SaaS columns (`plan_name`, `role`, `subscription_status`, `invitations.status`); prefixed Stripe identifiers (`cus_`, `sub_`, `prod_`, `price_`, `pi_`, `in_`, `ch_`, `cs_test_`, `acct_`, `evt_`); reference/transaction codes (`*_ref`, `transaction_id`).
 - **Temporal & Lifecycle coherence**: `timestamp` / `*_timestamp` and ISO date/time strings stored in `text()`; `updatedAt >= createdAt`; a child's `createdAt` is never before its parent's; `endsAt | endDate > startsAt | startDate`; nullable `deletedAt`/`archivedAt` → `null`; nullable `completedAt`/`shippedAt`/`deliveredAt`/`publishedAt` react to sibling `status`.

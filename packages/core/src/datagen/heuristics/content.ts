@@ -248,6 +248,7 @@ export function resolveContentHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'SaaS plan name',
+      choices: SAAS_PLAN_NAMES,
       generate: ({ faker, attempt }) =>
         applyUniqueSalt(faker.helpers.arrayElement(SAAS_PLAN_NAMES), attempt, ' ', maxLength),
     };
@@ -258,6 +259,7 @@ export function resolveContentHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'subscription status',
+      choices: SUBSCRIPTION_STATUSES,
       generate: ({ faker }) =>
         clampString(faker.helpers.arrayElement(SUBSCRIPTION_STATUSES), maxLength),
     };
@@ -276,25 +278,19 @@ export function resolveContentHeuristic(
       confidence: 'high',
       source: 'heuristic',
       reason: 'invitation status',
+      choices: INVITATION_STATUSES,
       generate: ({ faker }) =>
         clampString(faker.helpers.arrayElement(INVITATION_STATUSES), maxLength),
     };
   }
 
   if (matchesExactOrSuffix(key, ['role', 'user_role', 'member_role', 'team_role', 'org_role'])) {
-    const defaultRole =
-      typeof column.defaultValue === 'string' && column.defaultValue.length > 0
-        ? column.defaultValue
-        : undefined;
-    const pool: readonly string[] =
-      defaultRole && !(SAAS_ROLES as readonly string[]).includes(defaultRole)
-        ? [defaultRole, ...SAAS_ROLES]
-        : SAAS_ROLES;
     return {
       confidence: 'high',
       source: 'heuristic',
       reason: 'user / member role',
-      generate: ({ faker }) => clampString(faker.helpers.arrayElement(pool), maxLength),
+      choices: SAAS_ROLES,
+      generate: ({ faker }) => clampString(faker.helpers.arrayElement(SAAS_ROLES), maxLength),
     };
   }
 
