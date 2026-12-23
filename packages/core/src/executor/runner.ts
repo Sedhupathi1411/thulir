@@ -3,9 +3,17 @@ import { createUniqueTracker } from '../datagen/unique.ts';
 import type { AnyDataset } from '../factory/dataset.ts';
 import type { ColumnMatcher } from '../factory/matcher.ts';
 import type { FactoryRegistry } from '../factory/types.ts';
-import { expandPlan, type PlanGraph, synthesizeAutoParents, validatePlan } from '../graph/plan.ts';
 import {
+  AUTO_PARENT_PREFIX,
+  expandPlan,
+  type PlanGraph,
+  synthesizeAutoParents,
+  validatePlan,
+} from '../graph/plan.ts';
+import {
+  type ExpandedPlan,
   type ExpandedRowSpec,
+  InvalidPlanError,
   ROW_REF_SYMBOL,
   ROWS_REF_SYMBOL,
   type RowRef,
@@ -16,6 +24,7 @@ import { topologicalSort } from '../schema/topo.ts';
 import type { SchemaMeta, TableMeta } from '../schema/types.ts';
 import type { ReferenceDateInput } from '../seed/prng.ts';
 import type { OrmAdapter, UpdateRowPatch } from './adapter.ts';
+import { checkRows } from './check-rows.ts';
 
 export interface PushOptions {
   readonly mode?: SeedMode;
@@ -48,10 +57,19 @@ export interface TableSeedSummary {
   readonly samples?: readonly Record<string, unknown>[];
 }
 
+/** Parent rows the plan did not ask for, which Thulir added because other rows cannot exist without. */
+export interface AutoCreatedParents {
+  readonly tableName: string;
+  readonly rows: number;
+  /** Rows of the plan that link to them, by table. */
+  readonly usedBy: readonly { readonly tableName: string; readonly rows: number }[];
+}
+
 export interface SeedSummary {
   readonly rootSeed: string | number;
   readonly tables: readonly TableSeedSummary[];
   readonly totalRows: number;
+  readonly autoCreated?: readonly AutoCreatedParents[];
 }
 
 export interface SeedResult {
@@ -321,6 +339,30 @@ async function runUpsertGroup(
   return results;
 }
 
+function summarizeAutoParents(expanded: ExpandedPlan): readonly AutoCreatedParents[] {
+  const isAuto = (row: ExpandedRowSpec | undefined): boolean =>
+    row?.refId.startsWith(AUTO_PARENT_PREFIX) ?? false;
+  const usedBy = new Map<string, Map<string, number>>();
+  for (const row of expanded.rowsById.values()) {
+    if (isAuto(row)) continue;
+    const parents = row.edges.filter((e) => isAuto(expanded.rowsById.get(e.targetRowId)));
+    for (const parent of new Set(parents.map((e) => e.targetTable))) {
+      const counts = usedBy.get(parent) ?? new Map<string, number>();
+      counts.set(row.tableName, (counts.get(row.tableName) ?? 0) + 1);
+      usedBy.set(parent, counts);
+    }
+  }
+  return expanded.batches.flatMap(({ tableName, rows }) => {
+    const count = rows.filter(isAuto).length;
+    if (count === 0) return [];
+    const users = [...(usedBy.get(tableName) ?? [])].map(([name, n]) => ({
+      tableName: name,
+      rows: n,
+    }));
+    return [{ tableName, rows: count, usedBy: users }];
+  });
+}
+
 export async function executePlan(
   graph: PlanGraph,
   schema: SchemaMeta,
@@ -330,11 +372,7 @@ export async function executePlan(
 ): Promise<SeedResult> {
   const issues = validatePlan(graph, schema);
   const errors = issues.filter((i) => i.severity === 'error');
-  if (errors.length > 0) {
-    throw new Error(
-      `Invalid seed plan:\n${errors.map((e) => `- [${e.code}] ${e.message}`).join('\n')}`,
-    );
-  }
+  if (errors.length > 0) throw new InvalidPlanError(errors);
 
   const normalizedGraph = synthesizeAutoParents(graph, schema, factories, {
     matchers: options?.matchers,
@@ -405,6 +443,15 @@ export async function executePlan(
         ...(options.showSamples ? { samples } : {}),
       });
     }
+
+    const rowIssues = checkRows({
+      schema,
+      expanded,
+      valuesByRowId: resolved.valuesByRowId,
+      deferredCells: resolved.deferredUpdates,
+      allowDuplicates: options.mode === 'skipExisting',
+    });
+    if (rowIssues.length > 0) throw new InvalidPlanError(rowIssues);
   } else {
     const deferredNullableFkColsByTable = new Map<string, Set<string>>();
     for (const edge of expanded.deferredFkEdges ?? []) {
@@ -777,10 +824,12 @@ export async function executePlan(
   }
 
   const totalRows = tableSummaries.reduce((sum, t) => sum + t.inserted + t.upserted, 0);
+  const autoCreated = summarizeAutoParents(expanded);
   const summary: SeedSummary = {
     rootSeed: normalizedGraph.rootSeed,
     tables: tableSummaries,
     totalRows,
+    ...(autoCreated.length > 0 ? { autoCreated } : {}),
   };
 
   function get<TRow>(ref: RowRef<TRow>): TRow;

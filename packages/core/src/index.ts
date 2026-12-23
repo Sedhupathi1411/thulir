@@ -37,6 +37,7 @@ export type {
   UpsertBatchOptions,
 } from './executor/adapter.ts';
 export {
+  type AutoCreatedParents,
   type ExecutePlanOptions,
   executePlan,
   type PushOptions,
@@ -97,6 +98,7 @@ export {
   type FieldValueOrRef,
   type FillRemainingSpec,
   type ForEachPlanNode,
+  InvalidPlanError,
   type NodeKind,
   type NodeOverrides,
   PICK_FROM_SYMBOL,

@@ -227,6 +227,19 @@ export function validatePlan(graph: PlanGraph, schema: SchemaMeta): readonly Val
     if (overrides) {
       for (const [key, value] of Object.entries(overrides)) {
         const col = findColumnByPropOrSqlName(table, key);
+        if (!col && value !== undefined) {
+          issues.push({
+            severity: 'error',
+            code: 'UNKNOWN_COLUMN',
+            message: `Table "${table.name}" has no column "${key}". Its columns: ${table.columns.map((c) => c.propertyName).join(', ')}`,
+          });
+        } else if (col && value === null && !col.nullable && !col.autoIncrement) {
+          issues.push({
+            severity: 'error',
+            code: 'NULL_IN_REQUIRED_COLUMN',
+            message: `"${table.name}.${col.propertyName}" is required, but the plan sets it to null`,
+          });
+        }
         if (isRowRef(value)) {
           const refTable = declaredRefs.get(value.id);
           if (!refTable) {
@@ -239,7 +252,7 @@ export function validatePlan(graph: PlanGraph, schema: SchemaMeta): readonly Val
             issues.push({
               severity: 'error',
               code: 'INVALID_FK_REF',
-              message: `Column "${table.name}.${col.propertyName}" references "${col.foreignKey.targetTable}", but received RowRef for "${refTable}"`,
+              message: `Column "${table.name}.${col.propertyName}" needs a "${col.foreignKey.targetTable}" row, but the plan gives it a row of "${refTable}"`,
             });
           }
         } else if (isPickFromRef(value)) {
@@ -263,7 +276,7 @@ export function validatePlan(graph: PlanGraph, schema: SchemaMeta): readonly Val
                 issues.push({
                   severity: 'error',
                   code: 'INVALID_FK_REF',
-                  message: `Column "${table.name}.${col.propertyName}" references "${col.foreignKey.targetTable}", but pickFrom() yields rows of "${refTable}"`,
+                  message: `Column "${table.name}.${col.propertyName}" needs a "${col.foreignKey.targetTable}" row, but pickFrom() gives it rows of "${refTable}"`,
                 });
               }
             }
@@ -496,6 +509,9 @@ function collectMentionedTables(nodes: readonly PlanNode[], out: Set<string>): v
     }
   }
 }
+
+/** Starts the ref id of parent rows that Thulir adds because the plan has none. */
+export const AUTO_PARENT_PREFIX = '$auto_';
 
 export interface SynthesizeAutoParentsOptions {
   readonly matchers?: readonly ColumnMatcher[];
@@ -863,7 +879,7 @@ export function synthesizeAutoParents(
       return scaled;
     }
 
-    const id = `$auto_${tableName}`;
+    const id = `${AUTO_PARENT_PREFIX}${tableName}`;
     const base = {
       id,
       kind: minCount > 1 ? ('addMany' as const) : ('add' as const),

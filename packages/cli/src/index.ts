@@ -1,9 +1,13 @@
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { SeedMode, SeedValue } from '@thulir/core';
 import { type DryRunCommandOptions, executeDryRunCommand } from './commands/dry-run.ts';
 import { executeInspectCommand, type InspectCommandOptions } from './commands/inspect.ts';
+import { executeListCommand, type ListCommandOptions } from './commands/list.ts';
 import { executeRunCommand, type RunCommandOptions } from './commands/run.ts';
 import { executeValidateCommand, type ValidateCommandOptions } from './commands/validate.ts';
+import { findEnvFiles } from './env.ts';
+import { describeFailure } from './errors.ts';
 
 export {
   discoverFactories,
@@ -22,9 +26,11 @@ export {
   type DryRunCommandOptions,
   executeDryRunCommand,
   executeInspectCommand,
+  executeListCommand,
   executeRunCommand,
   executeValidateCommand,
   type InspectCommandOptions,
+  type ListCommandOptions,
   type RunCommandOptions,
   type ValidateCommandOptions,
 };
@@ -56,6 +62,7 @@ const COMMANDS: Readonly<
     flags: ['mode', 'target', 'seed', 'dry-run', 'show-samples', 'allow-prod', 'cwd'],
   },
   'dry-run': { maxTargets: 1, flags: ['seed', 'show-samples', 'cwd'] },
+  list: { maxTargets: 0, flags: ['cwd'] },
   validate: { maxTargets: 1, flags: ['cwd'] },
   inspect: { maxTargets: 0, flags: ['json', 'low-only', 'schema', 'cwd'] },
 };
@@ -135,6 +142,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         '',
         'Commands:',
         '  run <scenario>       Execute a seed scenario (add --dry-run to preview without DB writes)',
+        '  list                 List the scenarios you can run',
         '  validate [scenario]  Validate factories and scenarios against your ORM schema',
         '  inspect              See which columns get realistic data vs. generic placeholders',
         '',
@@ -168,11 +176,23 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     );
     return 1;
   }
+  try {
+    return await runCommand(parsed);
+  } catch (err) {
+    const cwd = path.resolve(parsed.cwd ?? process.cwd());
+    console.error(describeFailure(err, { cwd, envFiles: findEnvFiles(cwd) }));
+    return 1;
+  }
+}
+
+async function runCommand(parsed: ParsedCliArgs): Promise<number> {
   const { command, scenario } = parsed;
 
   if (command === 'run') {
     if (!scenario) {
-      console.error('Missing scenario name. Usage: thulir run <scenario>');
+      console.error(
+        'Missing scenario name. Usage: thulir run <scenario>\nRun "thulir list" to see yours.',
+      );
       return 1;
     }
     return executeRunCommand({
@@ -199,6 +219,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       cwd: parsed.cwd,
     });
   }
+
+  if (command === 'list') return executeListCommand({ cwd: parsed.cwd });
 
   if (command === 'validate') {
     return executeValidateCommand({ scenario, cwd: parsed.cwd });

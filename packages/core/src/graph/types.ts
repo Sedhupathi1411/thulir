@@ -114,6 +114,9 @@ export type ValidationIssueCode =
   | 'DUPLICATE_GROUP'
   | 'UNGROUPED_SIBLING_COHORTS'
   | 'UNKNOWN_TABLE'
+  | 'UNKNOWN_COLUMN'
+  | 'NULL_IN_REQUIRED_COLUMN'
+  | 'DUPLICATE_VALUE'
   | 'INVALID_FK_REF'
   | 'AMBIGUOUS_SCOPED_FK'
   | 'INVALID_CONNECT'
@@ -123,6 +126,17 @@ export interface ValidationIssue {
   readonly severity: 'error' | 'warning';
   readonly code: ValidationIssueCode;
   readonly message: string;
+}
+
+/** Thrown before anything is written, with every problem found in the plan. */
+export class InvalidPlanError extends Error {
+  readonly issues: readonly ValidationIssue[];
+
+  constructor(issues: readonly ValidationIssue[]) {
+    super(`Invalid seed plan:\n${issues.map((i) => `- [${i.code}] ${i.message}`).join('\n')}`);
+    this.name = 'InvalidPlanError';
+    this.issues = issues;
+  }
 }
 
 export interface ExpandedRowEdge {

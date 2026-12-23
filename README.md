@@ -48,7 +48,7 @@ export const dev = thulir.defineScenario('dev', { seed: 'v1' }, (plan) => {
 export { db };
 ```
 
-**3. Preview, then seed**
+**3. Preview, then seed** (your `.env` files are read automatically)
 
 ```bash
 npx thulir run dev --dry-run --show-samples   # writes nothing

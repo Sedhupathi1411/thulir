@@ -32,12 +32,30 @@ Options:
 - `--mode <mode>` — `reset` | `skipExisting` | `append`. Required unless you pass `--dry-run`
 - `--target <address>` — The database `reset` may clear (see [below](#which-database-will-this-clear))
 - `--seed <value>` — Override the scenario's root seed
-- `--dry-run` — Expand and resolve in memory without writing to the database (no live DB needed)
+- `--dry-run` — Build every row in memory without writing to the database (no live DB needed). Fails if the database would certainly reject a row: a repeated value in a unique column, or `null` in a required one
 - `--show-samples` — Print up to 3 sample rows per table
 - `--allow-prod` — Write even if the target looks like production
 - `--cwd <path>` — Project directory (defaults to `process.cwd()`)
 
 Unknown flags and invalid values are errors, never ignored.
+
+When rows need a parent your scenario does not mention, Thulir adds as few as possible and says so:
+
+```text
+Seeded "dev" (seed: v1): 72 rows written.
+  products       1 added
+  order_items   40 added
+  ...
+Added because other rows need them, though your scenario does not mention them:
+  products: 1 row, shared by 40 order_items
+For more variety, add these tables yourself with plan.addMany().
+```
+
+---
+
+### `thulir list`
+
+Lists the scenarios you can run.
 
 ---
 
@@ -45,8 +63,9 @@ Unknown flags and invalid values are errors, never ignored.
 
 Pre-DB static + in-memory check (ideal for CI pull request checks):
 
-1. Validates the requested scenario (or all discovered scenarios) with `validatePlan`: catches `UNKNOWN_TABLE`, `DUPLICATE_GROUP`, `UNGROUPED_SIBLING_COHORTS`, `INVALID_FK_REF`, `AMBIGUOUS_SCOPED_FK`, `INVALID_CONNECT`, and warns on `SCHEMA_CYCLE`.
-2. Runs a **1-row-per-table in-memory resolution pass** across your entire schema, factories, matchers, and datasets to catch `CellCycleError` or broken generators before touching any database.
+1. Validates the requested scenario (or all discovered scenarios): catches `UNKNOWN_TABLE`, `UNKNOWN_COLUMN`, `DUPLICATE_GROUP`, `UNGROUPED_SIBLING_COHORTS`, `INVALID_FK_REF`, `AMBIGUOUS_SCOPED_FK`, `INVALID_CONNECT`, and warns on `SCHEMA_CYCLE`.
+2. Builds each scenario's rows in memory, as `--dry-run` does, to catch `DUPLICATE_VALUE` and `NULL_IN_REQUIRED_COLUMN`.
+3. Runs a **1-row-per-table in-memory resolution pass** across your entire schema, factories, matchers, and datasets to catch `CellCycleError` or broken generators before touching any database.
 
 ```bash
 # Validate all discovered scenarios + run pre-DB cycle check
@@ -114,6 +133,23 @@ The CLI registers lightweight Node ESM hooks so modern TypeScript projects load 
 - `tsconfig.json` `paths` aliases (such as `@/*`)
 - TypeScript syntax unsupported by Node's strip-only mode (such as `enum` and `namespace`), automatically transpiled via your workspace's `typescript` compiler
 - Clean process exit after `thulir run` even when pooled drivers (`postgres.js`, `pg`) hold open sockets
+
+---
+
+## Environment Variables
+
+If your framework normally loads your `.env` files, Thulir does the same. It reads these, the first one winning:
+
+1. `.env.development.local`
+2. `.env.local`
+3. `.env.development`
+4. `.env`
+
+`development` is replaced by `NODE_ENV` when that is set. Variables that already exist are never replaced, so `DATABASE_URL=... npx thulir run dev` works as you expect.
+
+**If your code loads its own files**, with `dotenv`, `@next/env` or `process.loadEnvFile()`, Thulir stays out of the way and those files alone count.
+
+`thulir run` prints the files it used, next to the database it writes to. When something fails to load, set `THULIR_DEBUG=1` to see the full stack trace.
 
 ---
 

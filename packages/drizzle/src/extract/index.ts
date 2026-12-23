@@ -70,7 +70,11 @@ interface RawTableConfig {
   readonly primaryKeys: readonly { columns: readonly RawDrizzleColumn[] }[];
   readonly uniqueConstraints?: readonly { columns: readonly RawDrizzleColumn[] }[];
   readonly indexes?: readonly {
-    config: { unique?: boolean; columns?: readonly (RawDrizzleColumn | unknown)[] };
+    config: {
+      unique?: boolean;
+      where?: unknown;
+      columns?: readonly (RawDrizzleColumn | unknown)[];
+    };
   }[];
   readonly checks?: readonly RawCheckConstraint[];
 }
@@ -578,6 +582,8 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
     const singleUniqueSqlCols = new Set<string>();
     const compositeUniqueKeys: (readonly string[])[] = [];
     const expressionUniqueKeys: (readonly string[])[] = [];
+    const partialIndexKeys: (readonly string[])[] = [];
+    const fullKeys = new Set<string>();
 
     const recordUniqueColumns = (colNames: readonly string[]): void => {
       if (colNames.length === 1 && colNames[0]) {
@@ -589,6 +595,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
 
     for (const uc of config.uniqueConstraints ?? []) {
       recordUniqueColumns(uc.columns.map((c) => c.name));
+      fullKeys.add(uc.columns.map((c) => c.name).join());
     }
     for (const idx of config.indexes ?? []) {
       if (!idx.config.unique || !idx.config.columns) continue;
@@ -597,6 +604,8 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
         .map((c) => c.name);
       if (colNames.length === idx.config.columns.length) {
         recordUniqueColumns(colNames);
+        if (idx.config.where) partialIndexKeys.push(colNames);
+        else fullKeys.add(colNames.join());
       } else if (colNames.length > 0) {
         expressionUniqueKeys.push(colNames);
       }
@@ -640,6 +649,11 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       };
     });
 
+    for (const col of config.columns) {
+      if (col.primary || col.isUnique || pkColNames.has(col.name)) fullKeys.add(col.name);
+    }
+    const partialUniqueKeys = partialIndexKeys.filter((key) => !fullKeys.has(key.join()));
+
     const baseName = getTableName(table);
     tablesMeta.set(tableName, {
       name: tableName,
@@ -648,6 +662,7 @@ export function extractDrizzleSchema(schemaInput: DrizzleSchemaInput): Extracted
       ...(compositePrimaryKey ? { compositePrimaryKey } : {}),
       ...(compositeUniqueKeys.length > 0 ? { compositeUniqueKeys } : {}),
       ...(expressionUniqueKeys.length > 0 ? { expressionUniqueKeys } : {}),
+      ...(partialUniqueKeys.length > 0 ? { partialUniqueKeys } : {}),
       ...(compositeForeignKeys.length > 0 ? { compositeForeignKeys } : {}),
       ...(checks.length > 0 ? { checks } : {}),
     });

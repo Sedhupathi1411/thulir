@@ -11,6 +11,8 @@ import {
   type ThulirInstance,
   type ThulirInternals,
 } from '@thulir/drizzle';
+import { isEnvLoader, loadEnvFiles, unloadEnvFiles, usesThulirEnv } from './env.ts';
+import { CliError } from './errors.ts';
 
 export interface LoadedWorkspace {
   readonly rootDir: string;
@@ -22,6 +24,8 @@ export interface LoadedWorkspace {
   readonly db?: unknown;
   /** Database files that exist but threw while loading, when no `db` was found. */
   readonly dbLoadErrors: readonly DbLoadError[];
+  /** `.env` files Thulir read. Empty when there are none or the project loads its own. */
+  readonly envFiles: readonly string[];
 }
 
 export interface DbLoadError {
@@ -321,6 +325,9 @@ export function ensureTsResolveHook(): void {
     resolve(specifier, context, nextResolve) {
       if (context.parentURL?.startsWith('file://')) {
         const parentDir = path.dirname(fileURLToPath(context.parentURL));
+        if (isEnvLoader(specifier) && !context.parentURL.includes('/node_modules/')) {
+          unloadEnvFiles();
+        }
 
         if (specifier.startsWith('./') || specifier.startsWith('../')) {
           const base = path.resolve(parentDir, specifier);
@@ -520,7 +527,7 @@ export async function loadSchemaDirectly(
     : await resolveDrizzleConfigSchemas(rootDir);
 
   if (rawTargets.length === 0) {
-    throw new Error(
+    throw new CliError(
       `Could not locate a Drizzle schema under "${rootDir}". Pass --schema <path>, add drizzle.config.ts, or create a seed entry file (e.g. src/seed.ts).`,
     );
   }
@@ -535,12 +542,12 @@ export async function loadSchemaDirectly(
     } else if (await pathExists(resolved)) {
       filesToImport.push(resolved);
     } else {
-      throw new Error(`Schema path "${target}" (resolved to "${resolved}") does not exist`);
+      throw new CliError(`Schema path "${target}" (resolved to "${resolved}") does not exist`);
     }
   }
 
   if (filesToImport.length === 0) {
-    throw new Error(`No schema module files found for: ${rawTargets.join(', ')}`);
+    throw new CliError(`No schema module files found for: ${rawTargets.join(', ')}`);
   }
 
   const mergedSchema: Record<string, unknown> = {};
@@ -618,8 +625,22 @@ async function findSeedEntry(rootDir: string): Promise<string> {
       return full;
     }
   }
-  throw new Error(
-    `Could not find a Thulir seed entry file under "${rootDir}". Expected one of: ${ENTRY_CANDIDATES.slice(0, 5).join(', ')}`,
+  throw new CliError(
+    [
+      `No Thulir seed file found in "${rootDir}". Create src/seed.ts:`,
+      '',
+      "  import { createThulir } from 'thulir/drizzle';",
+      "  import { db } from './db';",
+      "  import * as schema from './db/schema';",
+      '',
+      '  export const thulir = createThulir({ schema });',
+      "  export const dev = thulir.defineScenario('dev', (plan) => {",
+      '    plan.addMany(schema.users, 10);',
+      '  });',
+      '  export { db };',
+      '',
+      'Other places it looks: src/seed/index.ts, src/db/seed.ts, db/seed.ts, seed.ts. Use --cwd <path> for another project folder.',
+    ].join('\n'),
   );
 }
 
@@ -645,10 +666,23 @@ async function tryLoadDb(
   return { errors };
 }
 
+export function getScenario(
+  { scenarios }: LoadedWorkspace,
+  name: string,
+): ScenarioDefinition<DrizzlePlan, unknown, unknown> {
+  const scenario = scenarios.get(name);
+  if (scenario) return scenario;
+  const available = Array.from(scenarios.keys()).sort();
+  throw new CliError(
+    `Scenario "${name}" not found. ${available.length > 0 ? `Available scenarios: ${available.join(', ')}` : 'Your seed file exports none.'}`,
+  );
+}
+
 export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspace> {
   const rootDir = path.resolve(cwd);
   const seedEntryPath = await findSeedEntry(rootDir);
   const seedDir = path.dirname(seedEntryPath);
+  const envFiles = loadEnvFiles(rootDir);
   const entryMod = await importModule(seedEntryPath);
 
   let thulir: ThulirInstance | undefined;
@@ -664,8 +698,8 @@ export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspac
   }
 
   if (!thulir) {
-    throw new Error(
-      `Seed entry "${seedEntryPath}" does not export a Thulir instance created with createThulir()`,
+    throw new CliError(
+      `"${path.relative(rootDir, seedEntryPath)}" does not export your Thulir instance. Add "export" to it: export const thulir = createThulir({ schema })`,
     );
   }
 
@@ -709,5 +743,6 @@ export async function loadWorkspace(cwd = process.cwd()): Promise<LoadedWorkspac
     internals,
     db,
     dbLoadErrors,
+    envFiles: usesThulirEnv() ? envFiles : [],
   };
 }

@@ -44,6 +44,8 @@ const COUNT_SUFFIXES = [
   'pages',
 ] as const;
 
+const STOCK_WORDS = /stock|inventor|warehouse|available|reserved|on_?hand|(^|_)(min|max)(_|$)/i;
+
 const ORDERING_SUFFIXES = [
   'sort_order',
   'sort_index',
@@ -97,7 +99,7 @@ function formatDecimalValue(
 }
 
 export function resolveNumericHeuristic(
-  { key }: HeuristicInput,
+  { key, table }: HeuristicInput,
   dataType: NumericDataType,
 ): InferredColumnRule | undefined {
   if (dataType.kind === 'decimal') {
@@ -315,7 +317,11 @@ export function resolveNumericHeuristic(
   }
 
   if (dataType.kind === 'integer' && matchesExactOrSuffix(key, COUNT_SUFFIXES)) {
-    const range = clampIntRange(dataType, 1, 50);
+    // People order a few of something, while a warehouse stocks many
+    const isOrdered =
+      matchesExactOrSuffix(key, ['quantity', 'qty']) &&
+      !STOCK_WORDS.test(`${table.baseName ?? table.name}_${key}`);
+    const range = clampIntRange(dataType, 1, isOrdered ? 5 : 50);
     return {
       confidence: 'high',
       source: 'heuristic',

@@ -1,6 +1,7 @@
 export {
   type AnyDataset,
   type ArrayDatasetOptions,
+  type AutoCreatedParents,
   type BaseDatasetOptions,
   CellCycleError,
   type ChildrenAccessor,
@@ -31,6 +32,7 @@ export {
   type InferenceConfidence,
   type InferenceSource,
   type InspectReport,
+  InvalidPlanError,
   type MatcherGeneratorContext,
   type MatcherGeneratorFn,
   type MatcherPattern,

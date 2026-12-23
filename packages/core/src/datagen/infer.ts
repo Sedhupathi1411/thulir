@@ -149,6 +149,41 @@ function resolveStringRule(
 }
 
 /**
+ * The column's own default, as a new row in the app would get. Left out: '' and 0, which mean "not
+ * filled in yet", and columns of a unique key, where rows have to differ.
+ */
+function resolveDefaultRule(
+  table: TableMeta,
+  column: ColumnMeta,
+  input: HeuristicInput,
+): InferredColumnRule | undefined {
+  const { defaultValue, dataType } = column;
+  if (defaultValue === undefined || defaultValue === '' || column.unique) return undefined;
+  const isInKey = [table.compositePrimaryKey ?? [], ...(table.compositeUniqueKeys ?? [])].some(
+    (key) => key.includes(column.name) || key.includes(column.propertyName),
+  );
+  if (isInKey) return undefined;
+
+  if (dataType.kind === 'enum') {
+    if (!dataType.variants.includes(String(defaultValue))) return undefined;
+  } else if (dataType.kind === 'integer' || dataType.kind === 'decimal') {
+    if (typeof defaultValue !== 'boolean' && !Number(defaultValue)) return undefined;
+  } else if (dataType.kind === 'string') {
+    // Text dates default to things like 'CURRENT_TIMESTAMP', which is no date in the row itself
+    if (resolveStringTemporalHeuristic(input, dataType.maxLength)) return undefined;
+  } else if (dataType.kind !== 'boolean') {
+    return undefined;
+  }
+
+  return {
+    confidence: 'high',
+    source: 'heuristic',
+    reason: `column default (${JSON.stringify(defaultValue)})`,
+    generate: () => defaultValue,
+  };
+}
+
+/**
  * Resolves the built-in heuristic or SQL type fallback rule for a column.
  * Shared by both runtime datagen and static `inspectSchema` so they never drift.
  */
@@ -180,6 +215,17 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       generate: (ctx) => generateSqlFallback(column.dataType, ctx),
     };
   }
+
+  const key = normalizedColumnKey(column);
+  const input: HeuristicInput = {
+    table,
+    column,
+    key,
+    tokens: normalizeIdentifierTokens(key),
+  };
+
+  const defaultRule = resolveDefaultRule(table, column, input);
+  if (defaultRule) return defaultRule;
 
   if (column.dataType.kind === 'enum') {
     return {
@@ -229,14 +275,6 @@ export function resolveBuiltinRule(table: TableMeta, column: ColumnMeta): Inferr
       generate: ({ faker }) => faker.string.uuid(),
     };
   }
-
-  const key = normalizedColumnKey(column);
-  const input: HeuristicInput = {
-    table,
-    column,
-    key,
-    tokens: normalizeIdentifierTokens(key),
-  };
 
   if (column.dataType.kind === 'datetime' || column.dataType.kind === 'date') {
     const temporalRule = resolveTemporalHeuristic(input, column.dataType.kind);

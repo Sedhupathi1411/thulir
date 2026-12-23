@@ -1,7 +1,8 @@
 import { createInterface } from 'node:readline/promises';
 import type { SeedMode, SeedSummary, SeedValue } from '@thulir/core';
 import { decideReset, describeTarget } from '@thulir/drizzle';
-import { loadWorkspace } from '../loader.ts';
+import { formatError, hintForDatabaseError } from '../errors.ts';
+import { getScenario, loadWorkspace } from '../loader.ts';
 import { checkProductionTarget } from '../prod-guard.ts';
 
 export interface RunCommandOptions {
@@ -19,20 +20,46 @@ export interface RunCommandOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
-export function formatSeedSummary(summary: SeedSummary, label: string): string {
+function countRows(count: number): string {
+  return `${count} ${count === 1 ? 'row' : 'rows'}`;
+}
+
+export function formatSeedSummary(
+  summary: SeedSummary,
+  scenarioName: string,
+  dryRun = false,
+): string {
+  const seed = `"${scenarioName}" (seed: ${String(summary.rootSeed)})`;
   const lines: string[] = [
-    `${label} (seed: ${String(summary.rootSeed)}, total rows: ${summary.totalRows})`,
+    dryRun
+      ? `Dry run of ${seed}: would write ${countRows(summary.totalRows)}. Nothing was changed.`
+      : `Seeded ${seed}: ${countRows(summary.totalRows)} written.`,
   ];
 
+  const nameWidth = Math.max(0, ...summary.tables.map((t) => t.tableName.length));
   for (const t of summary.tables) {
-    lines.push(
-      `  - ${t.tableName}: inserted=${t.inserted}, upserted=${t.upserted}, skipped=${t.skipped}`,
-    );
-    if (t.samples && t.samples.length > 0) {
-      for (const sample of t.samples) {
-        lines.push(`      sample: ${JSON.stringify(sample)}`);
-      }
+    const parts = [
+      t.inserted > 0 ? `${t.inserted} ${dryRun ? 'to add' : 'added'}` : '',
+      t.upserted > 0 ? `${t.upserted} ${dryRun ? 'to add or update' : 'added or updated'}` : '',
+      t.skipped > 0 ? `${t.skipped} already there` : '',
+    ].filter(Boolean);
+    lines.push(`  ${t.tableName.padEnd(nameWidth)}  ${parts.join(', ') || 'no rows'}`);
+    for (const sample of t.samples ?? []) lines.push(`    sample: ${JSON.stringify(sample)}`);
+  }
+
+  const written = new Set(summary.tables.filter((t) => t.inserted > 0).map((t) => t.tableName));
+  const autoCreated = (summary.autoCreated ?? []).filter((t) => written.has(t.tableName));
+  if (autoCreated.length > 0) {
+    lines.push('Added because other rows need them, though your scenario does not mention them:');
+    for (const { tableName, rows, usedBy } of autoCreated) {
+      const users = usedBy.map(
+        (u) => `${u.rows} ${tableName === u.tableName ? 'other ' : ''}${u.tableName}`,
+      );
+      lines.push(
+        `  ${tableName}: ${countRows(rows)}${users.length > 0 ? `, shared by ${users.join(' and ')}` : ''}`,
+      );
     }
+    lines.push('For more variety, add these tables yourself with plan.addMany().');
   }
 
   const repeated = summary.tables.filter((t) => t.duplicatesOnRerun).map((t) => t.tableName);
@@ -46,12 +73,6 @@ export function formatSeedSummary(summary: SeedSummary, label: string): string {
   return lines.join('\n');
 }
 
-function formatError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
-  return cause ? `${message}\nCause: ${cause}` : message;
-}
-
 async function promptForTarget(address: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -62,6 +83,9 @@ async function promptForTarget(address: string): Promise<string> {
 }
 
 export async function executeRunCommand(options: RunCommandOptions): Promise<number> {
+  const workspace = await loadWorkspace(options.cwd);
+  const scenario = getScenario(workspace, options.scenario);
+
   if (!options.dryRun && !options.mode) {
     console.error(
       [
@@ -75,23 +99,14 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
     return 1;
   }
 
-  const workspace = await loadWorkspace(options.cwd);
-  const scenario = workspace.scenarios.get(options.scenario);
-  if (!scenario) {
-    const available = Array.from(workspace.scenarios.keys()).sort();
-    console.error(
-      `Scenario "${options.scenario}" not found.${available.length > 0 ? ` Available scenarios: ${available.join(', ')}` : ''}`,
-    );
-    return 1;
-  }
-
   if (options.dryRun) {
     const result = await workspace.thulir.runScenario(undefined, scenario, {
       dryRun: true,
+      mode: options.mode,
       seed: options.seed,
       showSamples: options.showSamples,
     });
-    console.log(formatSeedSummary(result.summary, `Dry-run scenario "${scenario.name}"`));
+    console.log(formatSeedSummary(result.summary, scenario.name, true));
     return 0;
   }
 
@@ -110,6 +125,9 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
 
   // Everything below runs after the app has loaded, so values from its .env files are visible
   const target = describeTarget(workspace.db);
+  if (workspace.envFiles.length > 0) {
+    console.error(`Environment: ${workspace.envFiles.join(', ')}`);
+  }
   const guard = checkProductionTarget({ target, env: options.env ?? process.env });
   if (guard.isProduction && !options.allowProd) {
     console.error(
@@ -161,10 +179,11 @@ export async function executeRunCommand(options: RunCommandOptions): Promise<num
       showSamples: options.showSamples,
       ...(named ? { target: named } : {}),
     });
-    console.log(formatSeedSummary(result.summary, `Seeded scenario "${scenario.name}"`));
+    console.log(formatSeedSummary(result.summary, scenario.name));
     return 0;
   } catch (err) {
-    console.error(formatError(err));
+    const hint = hintForDatabaseError(err, options.mode);
+    console.error(hint ? `${formatError(err)}\n${hint}` : formatError(err));
     return 1;
   }
 }

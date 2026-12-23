@@ -2,12 +2,15 @@ import {
   CellCycleError,
   createUniqueTracker,
   expandPlan,
+  InvalidPlanError,
   type PlanGraph,
   resolveGraphValues,
   synthesizeAutoParents,
+  type ValidationIssue,
   validatePlan,
 } from '@thulir/core';
-import { loadWorkspace } from '../loader.ts';
+import { formatError } from '../errors.ts';
+import { getScenario, loadWorkspace } from '../loader.ts';
 
 export interface ValidateCommandOptions {
   readonly scenario?: string;
@@ -21,32 +24,35 @@ export async function executeValidateCommand(options: ValidateCommandOptions): P
   let errorCount = 0;
   let warningCount = 0;
 
+  const report = (scenarioName: string, issue: ValidationIssue): void => {
+    if (issue.severity === 'error') {
+      errorCount++;
+      console.error(`[${scenarioName}] ERROR [${issue.code}]: ${issue.message}`);
+    } else {
+      warningCount++;
+      console.warn(`[${scenarioName}] WARN  [${issue.code}]: ${issue.message}`);
+    }
+  };
+
   // 1. Validate requested scenario (or all discovered scenarios)
   const targetScenarios = options.scenario
-    ? (() => {
-        const found = workspace.scenarios.get(options.scenario);
-        if (!found) {
-          const available = Array.from(workspace.scenarios.keys()).sort();
-          console.error(
-            `Scenario "${options.scenario}" not found.${available.length > 0 ? ` Available scenarios: ${available.join(', ')}` : ''}`,
-          );
-          errorCount++;
-          return [];
-        }
-        return [found];
-      })()
+    ? [getScenario(workspace, options.scenario)]
     : Array.from(workspace.scenarios.values());
 
   for (const scenario of targetScenarios) {
-    const graph = internals.buildScenarioGraph(scenario);
-    const issues = validatePlan(graph, internals.schema);
-    for (const issue of issues) {
-      if (issue.severity === 'error') {
-        errorCount++;
-        console.error(`[${scenario.name}] ERROR [${issue.code}]: ${issue.message}`);
+    const issues = validatePlan(internals.buildScenarioGraph(scenario), internals.schema);
+    for (const issue of issues) report(scenario.name, issue);
+    if (issues.some((issue) => issue.severity === 'error')) continue;
+
+    // The plan makes sense, so generate its rows to find values the database would reject
+    try {
+      await workspace.thulir.runScenario(undefined, scenario, { dryRun: true });
+    } catch (err) {
+      if (err instanceof InvalidPlanError) {
+        for (const issue of err.issues) report(scenario.name, issue);
       } else {
-        warningCount++;
-        console.warn(`[${scenario.name}] WARN  [${issue.code}]: ${issue.message}`);
+        errorCount++;
+        console.error(`[${scenario.name}] ERROR [DATAGEN]: ${formatError(err)}`);
       }
     }
   }

@@ -129,7 +129,7 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
       EXAMPLE_CWD,
     ]);
     expect(dryCode).toBe(0);
-    expect(logs.join('\n')).toContain('Dry-run scenario "local-dev"');
+    expect(logs.join('\n')).toContain('Dry run of "local-dev"');
     expect(logs.join('\n')).toContain('sample:');
 
     // --dry-run safely skips prod-guard since no DB writes occur
@@ -160,7 +160,7 @@ describe('@thulir/cli — loader & commands against examples/hono-drizzle', () =
       env: { NODE_ENV: 'development' },
     });
     expect(okCode).toBe(0);
-    expect(logs.join('\n')).toContain('Seeded scenario "local-dev"');
+    expect(logs.join('\n')).toContain('Seeded "local-dev"');
   });
 
   it('supports zero-config inspect via drizzle.config.ts, --schema, and bundler-style extensionless TS imports', async () => {

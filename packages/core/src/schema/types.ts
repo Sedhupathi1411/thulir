@@ -59,6 +59,8 @@ export interface TableMeta {
    * satisfy the index, but the columns alone cannot be a conflict target.
    */
   readonly expressionUniqueKeys?: readonly (readonly string[])[];
+  /** Keys above, also single columns, that only count for rows matching a partial index. */
+  readonly partialUniqueKeys?: readonly (readonly string[])[];
   readonly compositeForeignKeys?: readonly CompositeForeignKeyMeta[];
   /** SQL text of the CHECK constraints. */
   readonly checks?: readonly string[];
