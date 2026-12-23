@@ -35,7 +35,7 @@ export {
   type ValidateCommandOptions,
 };
 
-export const CLI_VERSION = '0.1.0-beta.0';
+export const CLI_VERSION = '0.1.0-beta.1';
 
 const SEED_MODES: readonly SeedMode[] = ['reset', 'skipExisting', 'append'];
 
@@ -233,5 +233,3 @@ async function runCommand(parsed: ParsedCliArgs): Promise<number> {
     lowOnly: parsed.lowOnly,
   });
 }
-
-export { unsupportedNodeMessage } from './node-version.ts';

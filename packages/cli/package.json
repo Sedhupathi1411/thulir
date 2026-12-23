@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./launcher": "./src/launcher.ts",
+    "./node-version": "./src/node-version.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

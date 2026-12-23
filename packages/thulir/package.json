@@ -1,6 +1,6 @@
 {
   "name": "thulir",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "description": "Realistic, repeatable seed data for Drizzle ORM on Postgres and SQLite. The same rows on every machine, and safe on shared staging databases.",
   "keywords": [
     "drizzle",

@@ -23,7 +23,7 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: {
-      alwaysBundle: ['@thulir/core', '@thulir/drizzle', '@thulir/cli'],
+      alwaysBundle: ['@thulir/core', '@thulir/drizzle', /^@thulir\/cli/],
       neverBundle: ['@faker-js/faker', 'drizzle-orm'],
     },
   },

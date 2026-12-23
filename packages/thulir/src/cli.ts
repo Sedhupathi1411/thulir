@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { runCli, unsupportedNodeMessage } from '@thulir/cli';
+import { fileURLToPath } from 'node:url';
+import { exitFromChild, isLaunchedChild, launch } from '@thulir/cli/launcher';
+import { unsupportedNodeMessage } from '@thulir/cli/node-version';
 
 const unsupported = unsupportedNodeMessage(process.versions);
 if (unsupported) {
@@ -7,7 +9,11 @@ if (unsupported) {
   process.exit(1);
 }
 
-const exitCode = await runCli();
-// Explicitly exit so open DB connection pools (postgres.js, pg)
-// loaded via workspace auto-discovery do not keep the CLI process hanging.
-process.exit(exitCode);
+if (isLaunchedChild()) {
+  // Loaded only here, because the launcher just waits and should start quickly
+  const { runCli } = await import('@thulir/cli');
+  // Exits explicitly, so that open connection pools (postgres.js, pg) do not keep it running
+  await exitFromChild(await runCli());
+} else {
+  process.exit(await launch(fileURLToPath(import.meta.url), process.argv.slice(2)));
+}
