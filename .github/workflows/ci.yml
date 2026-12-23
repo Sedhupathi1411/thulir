@@ -29,6 +29,7 @@ jobs:
       # Examples resolve `thulir` through its built output
       - run: pnpm build
       - run: pnpm typecheck
+      - run: pnpm docs:previews --check
       - run: pnpm docs:build
 
   test:

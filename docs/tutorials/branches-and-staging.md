@@ -1,3 +1,9 @@
+<script setup>
+import start from './previews/branches-1.json';
+import merged from './previews/branches-2.json';
+import staging from './previews/branches-3.json';
+</script>
+
 # Two Branches, One Staging Database
 
 You add a column on your branch. A teammate adds a table on theirs. Both get merged, and staging must get both without losing what the testers did there. In this tutorial you play all the parts.
@@ -82,11 +88,15 @@ DATABASE_URL=file:staging.db npx drizzle-kit push
 DATABASE_URL=file:staging.db npx thulir run app --mode skipExisting
 ```
 
-Both now hold the same rows. Task 1 is "Polarised attitude-oriented middleware", assigned to Hattie Marquardt, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
+Both now hold the same rows:
+
+<DataPreview title="Local and staging" :tables="start" />
+
+Task 1 is "Polarised attitude-oriented middleware", assigned to Hattie Marquardt, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
 
 ## 3. A tester changes staging
 
-Priya marks task 1 as done and changes the name of user 2. Do that for her with `DATABASE_URL=file:staging.db npx drizzle-kit studio`.
+A tester marks task 1 as done and renames user 2 to "Priya Nair". Play the tester with `DATABASE_URL=file:staging.db npx drizzle-kit studio`.
 
 ## 4. Your branch: add a column
 
@@ -152,6 +162,8 @@ npx thulir run app --mode reset
 
 The 12 tasks are the same as on `main`, now with the priorities from one branch and the comments from the other. Neither branch had to know about the other.
 
+<DataPreview title="Local, after both merges" :tables="merged" legend="New since step 2" />
+
 Git can still report a conflict when two branches edit the same lines of the seed file. You resolve it like any other: keep both.
 
 ## 7. Update staging
@@ -168,7 +180,9 @@ Seeded "app" (seed: v1): 20 rows written.
   comments  20 added
 ```
 
-Task 1 is still done, and user 2 still has the name Priya gave them. Only the comments are new. Run the last command again and it writes 0 rows.
+Task 1 is still done, and user 2 is still called Priya Nair. Only the comments are new. Run the last command again and it writes 0 rows.
+
+<DataPreview title="Staging, after the update" :tables="staging" legend="Different from your local database" />
 
 ## What does not carry over
 

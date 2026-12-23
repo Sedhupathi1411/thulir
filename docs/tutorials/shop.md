@@ -1,3 +1,8 @@
+<script setup>
+import withoutRules from './previews/shop-1.json';
+import withRules from './previews/shop-2.json';
+</script>
+
 # A Shop Where the Totals Add Up
 
 Random data breaks down as soon as values depend on each other. An order for two mugs should cost twice the price of a mug. In this tutorial you seed a shop on Postgres, find what is wrong with the data, and fix it with a few rules.
@@ -60,6 +65,8 @@ npx thulir run dev --mode reset
 
 The database accepts all of it, and some of it is good: shipped orders have a shipping date, and pending ones do not. But look closer:
 
+<DataPreview title="Without rules" :tables="withoutRules" legend="Does not match: a total and its items, or an item and its product" />
+
 - Order 1 has a total of 160.02, while its items add up to 2,027.84.
 - An item's price has nothing to do with the price of its product.
 - An "Awesome Cotton Chair" is in the category "Outdoors".
@@ -98,13 +105,9 @@ Seeded "dev" (seed: v1): 90 rows written.
   order_items  52 added
 ```
 
-All 20 totals now match their items:
+All 20 totals now match their items, and every item has the price of its product:
 
-| Order | Customer       | Status  | Total  | Sum of items |
-| ----- | -------------- | ------- | ------ | ------------ |
-| 1     | Thelma Fadel   | paid    | 187.00 | 187.00       |
-| 2     | Thelma Fadel   | shipped | 103.00 | 103.00       |
-| 3     | Robert Koelpin | paid    | 122.00 | 122.00       |
+<DataPreview title="With rules" :tables="withRules" />
 
 ## 5. Test a query
 

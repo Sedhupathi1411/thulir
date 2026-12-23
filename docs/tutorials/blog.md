@@ -1,3 +1,9 @@
+<script setup>
+import first from './previews/blog-1.json';
+import withMaya from './previews/blog-2.json';
+import withReadingTime from './previews/blog-3.json';
+</script>
+
 # Seed a Blog
 
 An empty blog is hard to work on: no posts to list, no comments to style. In this tutorial you fill one with authors, posts and comments, then change the seed and see what happens to the data you already had.
@@ -114,7 +120,11 @@ npx thulir run dev --mode reset
 
 `reset` clears the tables first, so you can run it as often as you like. You get the same 55 rows every time, and so does anyone else who runs it.
 
-To look around, run `npx drizzle-kit studio`.
+This is what is in your database now:
+
+<DataPreview title="After step 3" :tables="first" />
+
+To browse your own copy, run `npx drizzle-kit studio`.
 
 ## 4. Add yourself
 
@@ -133,6 +143,8 @@ plan.add(schema.posts, {
 Pass `maya` where an author id is needed. You set the columns you care about, and Thulir fills the others.
 
 Run the `reset` command again. The first 12 posts still have the same ids, titles, text and dates. Three of them now belong to Maya: you never said who wrote those posts, so Thulir spreads them over all authors, and there is one more now. If a post must stay with its author, set `authorId` as you did for "Hello, world".
+
+<DataPreview title="After step 4" :tables="withMaya" legend="New or changed since step 3" />
 
 ## 5. Change the schema
 
@@ -154,6 +166,8 @@ npx thulir run dev --mode reset
 ```
 
 Every post now has a reading time between 2 and 12 minutes, and **nothing else changed**: same titles, same authors, same dates. With a single shared `faker.seed()`, one more random call would have changed every value generated after it.
+
+<DataPreview title="After step 5" :tables="withReadingTime" legend="New since step 4" />
 
 ## Next
 

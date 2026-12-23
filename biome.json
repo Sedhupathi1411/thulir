@@ -8,6 +8,7 @@
       "!**/.turbo",
       "!**/.vitepress/cache",
       "!docs/index.md",
+      "!docs/tutorials/previews",
       "!packages/thulir/README.md"
     ]
   },
@@ -28,5 +29,18 @@
     "rules": {
       "preset": "recommended"
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.vue"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedVariables": "off",
+            "noUnusedImports": "off"
+          }
+        }
+      }
+    }
+  ]
 }
