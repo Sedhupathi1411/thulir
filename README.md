@@ -10,7 +10,7 @@ plan.addMany(schema.users, 50);
 
 That is enough. Names match emails, foreign keys point at real rows, and unique and CHECK constraints hold.
 
-> **Status:** early release. Supports Drizzle on **Postgres** and **SQLite**. The API may still change before 1.0.
+> **Status:** beta. Supports Drizzle on **Postgres** and **SQLite**. The API may still change before 1.0.
 
 ## Why use it
 
@@ -28,7 +28,7 @@ You need Node.js 22.18 or newer, and a project with a Drizzle schema.
 **1. Install**
 
 ```bash
-npm install -D thulir
+npm install -D thulir@beta
 ```
 
 **2. Create `src/seed.ts`** next to your existing `db` and schema files:
