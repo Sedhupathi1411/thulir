@@ -31,3 +31,5 @@ The tests use in-memory databases, so nothing else has to run. `packages/drizzle
 - **Do not change existing generated values by accident.** People rely on a seed giving the same rows. If a change has to alter them, say so in the pull request and in `CHANGELOG.md`.
 - `packages/core` and `packages/drizzle` must not import Node.js modules, because they also run in Cloudflare Workers.
 - For anything large, open an issue first.
+
+Maintainers: see [RELEASING.md](./RELEASING.md) for redeploying the docs and publishing to npm.
