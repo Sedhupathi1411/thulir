@@ -109,6 +109,8 @@ npm dist-tag ls thulir
 npm view thulir@beta version
 ```
 
+A new version can take a few minutes to appear. The very first release showed a placeholder called `0.0.0-stage` until then.
+
 **8. Tag the release**
 
 ```bash
