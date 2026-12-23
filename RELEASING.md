@@ -102,6 +102,12 @@ pnpm publish --tag beta
 
 Use `--tag beta` for versions such as `0.1.0-beta.1`. Leave it out for a stable release.
 
+Until there is a stable release, also point `latest` at the new beta. Otherwise a plain `npm install thulir` keeps giving people the older one:
+
+```bash
+npm dist-tag add thulir@0.1.0-beta.1 latest
+```
+
 **7. Check what users get**
 
 ```bash
