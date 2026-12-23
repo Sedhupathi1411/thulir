@@ -9,6 +9,9 @@ export default defineConfig({
       'packages/**/src/**/*.test.ts',
       'packages/**/tests/**/*.test.ts',
       'examples/**/src/**/*.test.ts',
+      'examples/*.test.ts',
     ],
+    // Needs its own database: examples/tutorials.test.ts creates one and runs it
+    exclude: ['**/node_modules/**', 'examples/shop/**'],
   },
 });

@@ -36,6 +36,7 @@ export default defineConfig({
 
     nav: [
       { text: 'Guide', link: '/getting-started' },
+      { text: 'Tutorials', link: '/tutorials/' },
       { text: 'Cloudflare D1', link: '/cloudflare-d1' },
       { text: 'CLI', link: '/cli' },
       {
@@ -56,6 +57,14 @@ export default defineConfig({
           { text: 'CLI Reference', link: '/cli' },
           { text: 'Cloudflare D1 & DO SQLite', link: '/cloudflare-d1' },
           { text: 'Compared with drizzle-seed', link: '/comparison' },
+        ],
+      },
+      {
+        text: 'Tutorials',
+        items: [
+          { text: 'Seed a Blog', link: '/tutorials/blog' },
+          { text: 'A Shop Where the Totals Add Up', link: '/tutorials/shop' },
+          { text: 'Two Branches, One Staging DB', link: '/tutorials/branches-and-staging' },
         ],
       },
       {

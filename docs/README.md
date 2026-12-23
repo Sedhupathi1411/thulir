@@ -10,6 +10,10 @@
 - [CLI Reference](./cli.md) — `thulir run` (`--dry-run`), `validate`, `inspect`, auto-discovery, production guard
 - [Cloudflare Workers: D1 & Durable Object SQLite](./cloudflare-d1.md) — `dbLimits: { maxParams: 100 }`, `getPlatformProxy()`, and per-tenant DO SQLite seeding
 
+## Tutorials
+
+- [Overview](./tutorials/index.md) — a blog, a shop, and two branches sharing a staging database
+
 ## Under the Hood
 
 - [Determinism, Git Branching & Staging Sync](./determinism-and-staging.md) — HD seed derivation, zero-conflict git merges, `referenceDate`, seed rotation, stateless `mode: 'skipExisting'`

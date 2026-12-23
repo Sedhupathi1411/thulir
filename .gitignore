@@ -8,6 +8,8 @@ coverage/
 !.env.example
 *.sqlite
 *.sqlite3
+*.db
+pgdata/
 .wrangler/
 docs/.vitepress/cache/
 docs/.vitepress/dist/

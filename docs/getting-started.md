@@ -130,6 +130,7 @@ Start in one file. When your schema grows, you can optionally split into `src/se
 
 ## Next Steps
 
+- Follow a [tutorial](./tutorials/index.md) that builds a small app from an empty folder.
 - Build nested relations, many-to-many joins, and auto-rollback tests in [Plans, Scenarios & Tests](./plans-and-scenarios.md).
 - Add custom rules, traits, matchers, and real datasets in [Factories, Matchers & Datasets](./customizing-data.md).
 - See all CLI flags and safety guards in [CLI Reference](./cli.md).

@@ -117,6 +117,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 ## Documentation
 
 - [Getting Started](./docs/getting-started.md)
+- [Tutorials](https://thulir-docs.pages.dev/tutorials/): a blog, a shop, and two branches sharing a staging database
 - [Plans, Scenarios & Tests](./docs/plans-and-scenarios.md)
 - [Factories, Matchers & Datasets](./docs/customizing-data.md)
 - [Shared Staging Databases](./docs/staging.md)
@@ -126,7 +127,7 @@ Without transactions, a seed that fails half-way leaves the rows it already wrot
 - [Cloudflare D1 & Durable Objects](./docs/cloudflare-d1.md)
 - [How it stays deterministic](./docs/determinism-and-staging.md) and [how values are generated](./docs/data-engine.md)
 
-Runnable projects are in [`examples/`](./examples): Hono with SQLite, Cloudflare D1, Durable Objects, Hyperdrive and Neon.
+Runnable projects are in [`examples/`](./examples): the tutorial apps, Hono with SQLite, Cloudflare D1, Durable Objects, Hyperdrive and Neon.
 
 ## License
 
