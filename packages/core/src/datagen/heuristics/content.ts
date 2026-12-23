@@ -1,3 +1,4 @@
+import { titlesFor } from './titles.ts';
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
 import {
   applyUniqueSalt,
@@ -91,12 +92,14 @@ export function resolveContentHeuristic(
   }
 
   if (matchesExactOrSuffix(key, ['title', 'headline', 'subject'])) {
+    const titles = titlesFor(input);
     return {
       confidence: 'high',
       source: 'heuristic',
-      reason: 'short title',
+      reason: titles?.reason ?? 'short title',
       generate: ({ faker, attempt }) => {
-        return applyUniqueSalt(faker.company.catchPhrase(), attempt, ' ', maxLength);
+        const title = titles?.generate(faker) ?? faker.company.catchPhrase();
+        return applyUniqueSalt(title, attempt, ' ', maxLength);
       },
     };
   }

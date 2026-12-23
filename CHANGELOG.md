@@ -2,6 +2,10 @@
 
 Changes that alter the values a seed generates are marked **[data]**.
 
+## 0.1.0-beta.3 (2026-12-23)
+
+- **[data]** Titles fit the table. Posts and articles get titles such as "What I learned from cycling to work", and tasks, todos, issues and tickets get ones such as "Fix the login form for mobile users". Other tables keep the titles they had. Slugs made from these titles change too.
+
 ## 0.1.0-beta.2 (2026-12-23)
 
 - Fixed projects failing to load with "does not provide an export named" when a file imports a type without the `type` keyword, such as `import { Client, ClientConfig } from 'pg'`.

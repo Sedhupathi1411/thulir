@@ -1,7 +1,8 @@
 <script setup>
 import first from './previews/blog-1.json';
 import withMaya from './previews/blog-2.json';
-import withReadingTime from './previews/blog-3.json';
+import withPost from './previews/blog-3.json';
+import withReadingTime from './previews/blog-4.json';
 </script>
 
 # Seed a Blog
@@ -107,7 +108,7 @@ Dry run of "dev" (seed: v1): would write 55 rows. Nothing was changed.
   authors   3 to add
     sample: {"name":"Jermaine Kerluke","email":"jermaine.kerluke@slight-translation.net","bio":"Thymum cubo bos…"}
   posts     12 to add
-    sample: {"title":"Seamless 24/7 functionalities","slug":"seamless-24-7-functionalities",…}
+    sample: {"title":"A simple plan for switching careers","slug":"a-simple-plan-for-switching-careers",…}
 ```
 
 The email comes from the name, and the slug from the title. Longer text is Latin placeholder text.
@@ -132,6 +133,26 @@ Generated authors are good for filling a page. For signing in, linking and demos
 
 ```ts
 const maya = plan.add(schema.authors, { name: 'Maya Rao', email: 'maya@blog.test' });
+```
+
+You set the columns you care about, and Thulir fills the others. Run the `reset` command again, and `authors` has a fourth row:
+
+<DataPreview title="After step 4" :tables="withMaya" open="authors" legend="New or changed since step 3" />
+
+Now open the `posts` tab. Posts 3, 5 and 10 belong to Maya, although you only added an author. The seed says "12 posts" without saying who wrote them, so Thulir picks an author for each one, and there is one more to pick from. The other nine posts keep their author, and no post changes its text.
+
+That is fine when you only need posts. The next step is for when it matters who wrote them.
+
+## 5. Decide who wrote what
+
+`plan.addMany` returns the rows it adds, and `plan.pickFrom` chooses among them. Use both so that the 12 posts belong to the three generated authors only. Then give Maya a post of her own. The scenario now contains:
+
+```ts
+const authors = plan.addMany(schema.authors, 3);
+plan.addMany(schema.posts, 12, { authorId: plan.pickFrom(authors) });
+plan.addMany(schema.comments, 40);
+
+const maya = plan.add(schema.authors, { name: 'Maya Rao', email: 'maya@blog.test' });
 plan.add(schema.posts, {
   authorId: maya,
   title: 'Hello, world',
@@ -140,13 +161,13 @@ plan.add(schema.posts, {
 });
 ```
 
-Pass `maya` where an author id is needed. You set the columns you care about, and Thulir fills the others.
+Run `reset` again. The 12 posts are back with the authors they had in step 3, and the only new post is Maya's:
 
-Run the `reset` command again. The first 12 posts still have the same ids, titles, text and dates. Three of them now belong to Maya: you never said who wrote those posts, so Thulir spreads them over all authors, and there is one more now. If a post must stay with its author, set `authorId` as you did for "Hello, world".
+<DataPreview title="After step 5" :tables="withPost" open="posts" legend="New or changed since step 3" />
 
-<DataPreview title="After step 4" :tables="withMaya" legend="New or changed since step 3" />
+One comment moved to "Hello, world", for the same reason as before: the seed does not say which post a comment belongs to.
 
-## 5. Change the schema
+## 6. Change the schema
 
 Give posts a reading time. Add this to `posts` in the schema:
 
@@ -167,7 +188,7 @@ npx thulir run dev --mode reset
 
 Every post now has a reading time between 2 and 12 minutes, and **nothing else changed**: same titles, same authors, same dates. With a single shared `faker.seed()`, one more random call would have changed every value generated after it.
 
-<DataPreview title="After step 5" :tables="withReadingTime" legend="New since step 4" />
+<DataPreview title="After step 6" :tables="withReadingTime" open="posts" legend="New since step 5" />
 
 ## Next
 

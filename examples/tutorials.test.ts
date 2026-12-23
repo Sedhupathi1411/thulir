@@ -37,7 +37,8 @@ const libsql = `
   const client = createClient({ url: process.env.DATABASE_URL });
 `;
 
-describe.concurrent('tutorials', () => {
+// Each test starts several processes, which takes long on a busy machine
+describe.concurrent('tutorials', { timeout: 90_000 }, () => {
   it('blog: the same posts after every reset', async ({ expect }) => {
     const blog = project('blog', () => `file:${path.join(tmp, 'blog.db')}`);
     const posts = `${libsql}

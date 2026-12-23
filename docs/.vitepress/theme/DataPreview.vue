@@ -8,15 +8,24 @@ interface Table {
   rows: { value: string | number | null; marked?: boolean }[][];
 }
 
-// `legend` says what the highlighted cells mean
-const props = defineProps<{ title: string; tables: Table[]; legend?: string }>();
+// `legend` says what the highlighted cells mean, `open` is the table to show first
+const props = defineProps<{ title: string; tables: Table[]; legend?: string; open?: string }>();
 
 const id = useId();
-const selected = ref(0);
+const selected = ref(
+  Math.max(
+    0,
+    props.tables.findIndex((item) => item.name === props.open),
+  ),
+);
 const table = computed(() => props.tables[selected.value]);
 const hasMarks = computed(() => table.value.rows.some((row) => row.some((cell) => cell.marked)));
 const isNumeric = (index: number) =>
   table.value.rows.every(({ [index]: cell }) => /^\d+(\.\d+)?$/.test(String(cell.value)));
+
+// Long text wraps, so that it does not push the other columns out of view
+const isLong = (index: number) =>
+  table.value.rows.some(({ [index]: cell }) => String(cell.value).length > 40);
 
 function move(event: KeyboardEvent, step: number) {
   selected.value = (selected.value + step + props.tables.length) % props.tables.length;
@@ -63,7 +72,7 @@ function move(event: KeyboardEvent, step: number) {
             <td
               v-for="(cell, index) in row"
               :key="index"
-              :class="{ numeric: isNumeric(index), marked: cell.marked, empty: cell.value === null }"
+              :class="{ numeric: isNumeric(index), marked: cell.marked, long: isLong(index), empty: cell.value === null }"
             >
               {{ cell.value ?? 'null' }}
             </td>
@@ -161,6 +170,10 @@ figcaption {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+.rows .long {
+  min-width: 180px;
+  white-space: normal;
+}
 .rows .empty {
   color: var(--vp-c-text-3);
 }
@@ -193,6 +206,7 @@ figcaption {
     padding: 5px 8px;
   }
   .rows td {
+    min-width: 0;
     white-space: normal;
   }
 }

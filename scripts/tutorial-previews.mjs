@@ -109,10 +109,11 @@ async function blog() {
   const app = await project('blog');
   try {
     const code = await tutorialCode('blog');
+    // Tables are in the order the seed adds them
     const queries = (extra = '') => ({
+      authors: 'select id, name, email from authors order by id',
       posts: `select p.id, title, a.name as author, status, date(p.created_at, 'unixepoch') as created_at${extra}
               from posts p join authors a on a.id = author_id order by p.id`,
-      authors: 'select id, name, email from authors order by id',
       comments: `select c.id, p.title as post, author_name, date(c.created_at, 'unixepoch') as created_at
                  from comments c join posts p on p.id = post_id order by c.id`,
     });
@@ -128,15 +129,22 @@ async function blog() {
     await app.seed('dev', 'reset');
     const second = await sqlite(app, 'blog.db', queries());
 
+    const start = seed.indexOf('  plan.addMany(schema.authors');
+    const body = code.find('const authors');
+    await app.write('src/seed.ts', `${seed.slice(0, start)}${body}});\n\nexport { db };\n`);
+    await app.seed('dev', 'reset');
+    const third = await sqlite(app, 'blog.db', queries());
+
     await app.write('src/db/schema.ts', await app.example('src/db/schema.ts'));
     await app.write('src/seed.ts', await app.example('src/seed.ts'));
     await app.seed('dev', 'reset');
-    const third = await sqlite(app, 'blog.db', queries(', reading_minutes'));
+    const fourth = await sqlite(app, 'blog.db', queries(', reading_minutes'));
 
     return {
       'blog-1': preview(first),
       'blog-2': preview(second, changedSince(first)),
-      'blog-3': preview(third, changedSince(second)),
+      'blog-3': preview(third, changedSince(first)),
+      'blog-4': preview(fourth, changedSince(third)),
     };
   } finally {
     await app.remove();
@@ -149,6 +157,8 @@ async function shop() {
     const code = await tutorialCode('shop');
     const money = (cents) => `to_char(${cents} / 100.0, 'FM999990.00')`;
     const queries = {
+      products: `select id, sku, name, category, ${money('price_cents')} as price from products order by id`,
+      customers: 'select id, name, email, city from customers order by id',
       orders: `select o.id, c.name as customer, status, ${money('total_cents')} as total,
                  (select ${money('sum(quantity * unit_price_cents)')} from order_items where order_id = o.id)
                    as sum_of_items, to_char(shipped_at, 'YYYY-MM-DD') as shipped_at
@@ -156,8 +166,6 @@ async function shop() {
       order_items: `select i.id, order_id, p.name as product, quantity,
                       ${money('unit_price_cents')} as unit_price, ${money('price_cents')} as product_price
                     from order_items i join products p on p.id = product_id order by i.id`,
-      products: `select id, sku, name, category, ${money('price_cents')} as price from products order by id`,
-      customers: 'select id, name, email, city from customers order by id',
     };
     const wrong = (row, column) =>
       (column === 'total' && row.total !== row.sum_of_items) ||
@@ -183,9 +191,9 @@ async function branchesAndStaging() {
     const code = await tutorialCode('branches-and-staging');
     const staging = 'file:staging.db';
     const queries = (priority = '') => ({
+      users: 'select id, name, email from users order by id',
       tasks: `select t.id, title, status, u.name as assignee${priority}
               from tasks t join users u on u.id = assignee_id order by t.id`,
-      users: 'select id, name, email from users order by id',
     });
     const comments = {
       comments: `select c.id, t.title as task, u.name as author

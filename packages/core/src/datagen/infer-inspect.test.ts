@@ -1,3 +1,4 @@
+import { en, Faker } from '@faker-js/faker';
 import { describe, expect, it } from 'vitest';
 import { defineDataset } from '../factory/dataset.ts';
 import type { ColumnMatcher } from '../factory/matcher.ts';
@@ -336,6 +337,43 @@ describe('resolveBuiltinRule coherent row heuristics', () => {
     }) as number;
     expect(yearVal).toBeGreaterThanOrEqual(1);
     expect(yearVal).toBeLessThanOrEqual(4);
+  });
+
+  it('writes titles that fit the table, with few repeats', () => {
+    const title = col({ name: 'title' });
+    const sample = (tableName: string, count: number) => {
+      const table = makeTable(tableName, [title]);
+      const rule = resolveBuiltinRule(table, title);
+      const seeded = new Faker({ locale: en });
+      seeded.seed(1);
+      const context = {
+        faker: seeded,
+        now: new Date(0),
+        row: {},
+        table,
+        column: title,
+        attempt: 0,
+      };
+      return {
+        reason: rule.reason,
+        values: Array.from({ length: count }, () => rule.generate(context) as string),
+      };
+    };
+
+    for (const [table, kind] of [
+      ['blog_posts', 'article'],
+      ['articles', 'article'],
+      ['tasks', 'task'],
+      ['support_tickets', 'task'],
+    ] as const) {
+      const { reason, values } = sample(table, 100);
+      expect(reason).toBe(`table-aware ${kind} title (${table})`);
+      expect(new Set(values).size).toBeGreaterThanOrEqual(95);
+    }
+    expect(sample('tasks', 1).values[0]).toMatch(/^[A-Z][a-z]+( up)? the /);
+    for (const table of ['job_posts', 'films']) {
+      expect(sample(table, 1).reason).toBe('short title');
+    }
   });
 
   it('recognises student columns only beside a college with the same prefix', () => {

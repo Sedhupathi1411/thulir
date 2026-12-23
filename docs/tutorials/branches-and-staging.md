@@ -90,9 +90,9 @@ DATABASE_URL=file:staging.db npx thulir run app --mode skipExisting
 
 Both now hold the same rows:
 
-<DataPreview title="Local and staging" :tables="start" />
+<DataPreview title="Local and staging" :tables="start" open="tasks" />
 
-Task 1 is "Polarised attitude-oriented middleware", assigned to Hattie Marquardt, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
+Task 1 is "Redesign the billing page for small screens", assigned to Hattie Marquardt, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
 
 ## 3. A tester changes staging
 
@@ -162,7 +162,7 @@ npx thulir run app --mode reset
 
 The 12 tasks are the same as on `main`, now with the priorities from one branch and the comments from the other. Neither branch had to know about the other.
 
-<DataPreview title="Local, after both merges" :tables="merged" legend="New since step 2" />
+<DataPreview title="Local, after both merges" :tables="merged" open="tasks" legend="New since step 2" />
 
 Git can still report a conflict when two branches edit the same lines of the seed file. You resolve it like any other: keep both.
 
@@ -182,7 +182,7 @@ Seeded "app" (seed: v1): 20 rows written.
 
 Task 1 is still done, and user 2 is still called Priya Nair. Only the comments are new. Run the last command again and it writes 0 rows.
 
-<DataPreview title="Staging, after the update" :tables="staging" legend="Different from your local database" />
+<DataPreview title="Staging, after the update" :tables="staging" open="tasks" legend="Different from your local database" />
 
 ## What does not carry over
 

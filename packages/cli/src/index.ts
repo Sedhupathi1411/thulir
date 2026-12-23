@@ -35,7 +35,7 @@ export {
   type ValidateCommandOptions,
 };
 
-export const CLI_VERSION = '0.1.0-beta.2';
+export const CLI_VERSION = '0.1.0-beta.3';
 
 const SEED_MODES: readonly SeedMode[] = ['reset', 'skipExisting', 'append'];
 

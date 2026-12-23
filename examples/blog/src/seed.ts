@@ -11,8 +11,8 @@ const postFactory = defineFactory(schema.posts, {
 export const thulir = createThulir({ schema, factories: [postFactory] });
 
 export const dev = thulir.defineScenario('dev', { seed: 'v1' }, (plan) => {
-  plan.addMany(schema.authors, 3);
-  plan.addMany(schema.posts, 12);
+  const authors = plan.addMany(schema.authors, 3);
+  plan.addMany(schema.posts, 12, { authorId: plan.pickFrom(authors) });
   plan.addMany(schema.comments, 40);
 
   const maya = plan.add(schema.authors, { name: 'Maya Rao', email: 'maya@blog.test' });

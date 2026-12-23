@@ -65,7 +65,7 @@ npx thulir run dev --mode reset
 
 The database accepts all of it, and some of it is good: shipped orders have a shipping date, and pending ones do not. But look closer:
 
-<DataPreview title="Without rules" :tables="withoutRules" legend="Does not match: a total and its items, or an item and its product" />
+<DataPreview title="Without rules" :tables="withoutRules" open="orders" legend="Does not match: a total and its items, or an item and its product" />
 
 - Order 1 has a total of 160.02, while its items add up to 2,027.84.
 - An item's price has nothing to do with the price of its product.
@@ -107,7 +107,7 @@ Seeded "dev" (seed: v1): 90 rows written.
 
 All 20 totals now match their items, and every item has the price of its product:
 
-<DataPreview title="With rules" :tables="withRules" />
+<DataPreview title="With rules" :tables="withRules" open="orders" />
 
 ## 5. Test a query
 
