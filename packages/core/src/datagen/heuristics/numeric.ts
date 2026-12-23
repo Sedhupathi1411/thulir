@@ -1,6 +1,12 @@
 import type { ColumnDataType } from '../../schema/types.ts';
 import type { HeuristicInput, InferredColumnRule } from './types.ts';
-import { decimalBounds, fitNumericRange, matchesExactOrSuffix, matchesPrefix } from './utils.ts';
+import {
+  decimalBounds,
+  fitNumericRange,
+  isBesideCollege,
+  matchesExactOrSuffix,
+  matchesPrefix,
+} from './utils.ts';
 
 type NumericDataType = Extract<ColumnDataType, { kind: 'integer' | 'decimal' }>;
 
@@ -99,9 +105,10 @@ function formatDecimalValue(
 }
 
 export function resolveNumericHeuristic(
-  { key, table }: HeuristicInput,
+  input: HeuristicInput,
   dataType: NumericDataType,
 ): InferredColumnRule | undefined {
+  const { key, table } = input;
   if (dataType.kind === 'decimal') {
     if (matchesExactOrSuffix(key, ['latitude', 'lat'])) {
       const scale = dataType.scale ?? 6;
@@ -134,6 +141,18 @@ export function resolveNumericHeuristic(
         source: 'heuristic',
         reason: 'birth year',
         generate: ({ faker }) => faker.number.int(range),
+      };
+    }
+
+    if (
+      matchesExactOrSuffix(key, ['year_of_study', 'study_year']) ||
+      (matchesExactOrSuffix(key, ['year']) && isBesideCollege(input, 'department'))
+    ) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'year of study (1-4)',
+        generate: ({ faker }) => faker.number.int({ min: 1, max: 4 }),
       };
     }
 

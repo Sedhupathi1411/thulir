@@ -2,6 +2,7 @@ import type { HeuristicInput, InferredColumnRule } from './types.ts';
 import {
   applyUniqueSalt,
   clampString,
+  isBesideCollege,
   matchesExactOrSuffix,
   normalizedTableInfo,
 } from './utils.ts';
@@ -42,6 +43,19 @@ const INSTITUTION_TEMPLATES = [
   (city: string) => `${city} State University`,
 ] as const;
 
+const ACADEMIC_DEPARTMENTS = [
+  'Computer Science',
+  'Information Technology',
+  'Electronics and Communication',
+  'Electrical Engineering',
+  'Mechanical Engineering',
+  'Civil Engineering',
+  'Biotechnology',
+  'Mathematics',
+  'Physics',
+  'Business Administration',
+] as const;
+
 const COMMON_MIME_TYPES = [
   'image/png',
   'image/jpeg',
@@ -62,9 +76,10 @@ const INVITATION_STATUSES = ['pending', 'accepted', 'expired', 'revoked'] as con
 const INVITATION_TABLE_NAMES = new Set(['invitation', 'invitations', 'invite', 'invites']);
 
 export function resolveContentHeuristic(
-  { table, column, key }: HeuristicInput,
+  input: HeuristicInput,
   maxLength?: number,
 ): InferredColumnRule | undefined {
+  const { table, column, key } = input;
   if (matchesExactOrSuffix(key, ['job_title', 'occupation', 'designation'])) {
     return {
       confidence: 'high',
@@ -158,6 +173,21 @@ export function resolveContentHeuristic(
   }
 
   if (matchesExactOrSuffix(key, ['department', 'dept'])) {
+    if (isBesideCollege(input)) {
+      return {
+        confidence: 'high',
+        source: 'heuristic',
+        reason: 'academic department',
+        choices: ACADEMIC_DEPARTMENTS,
+        generate: ({ faker, attempt }) =>
+          applyUniqueSalt(
+            faker.helpers.arrayElement(ACADEMIC_DEPARTMENTS),
+            attempt,
+            ' ',
+            maxLength,
+          ),
+      };
+    }
     return {
       confidence: 'high',
       source: 'heuristic',

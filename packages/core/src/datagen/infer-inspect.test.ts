@@ -334,8 +334,35 @@ describe('resolveBuiltinRule coherent row heuristics', () => {
       column: leaderYearCol,
       attempt: 0,
     }) as number;
-    expect(yearVal).toBeGreaterThanOrEqual(2020);
-    expect(yearVal).toBeLessThanOrEqual(2026);
+    expect(yearVal).toBeGreaterThanOrEqual(1);
+    expect(yearVal).toBeLessThanOrEqual(4);
+  });
+
+  it('recognises student columns only beside a college with the same prefix', () => {
+    const integer = { kind: 'integer', bytes: 4 } as const;
+    const reasons = (...columns: ReturnType<typeof col>[]) => {
+      const table = makeTable('people', columns);
+      return Object.fromEntries(columns.map((c) => [c.name, resolveBuiltinRule(table, c).reason]));
+    };
+    const year = col({ name: 'year', dataType: integer });
+    const department = col({ name: 'department' });
+    const college = col({ name: 'college' });
+
+    expect(reasons(college, department, year)).toMatchObject({
+      department: 'academic department',
+      year: 'year of study (1-4)',
+    });
+    // An employee, a CV entry whose year is the graduation year, and a graduation year by name
+    expect(reasons(department, year)).toMatchObject({
+      department: 'department name',
+      year: 'calendar / cohort year',
+    });
+    expect(reasons(college, col({ name: 'degree' }), year)).toMatchObject({
+      year: 'calendar / cohort year',
+    });
+    expect(
+      reasons(college, department, col({ name: 'graduation_year', dataType: integer })),
+    ).toMatchObject({ graduation_year: 'calendar / cohort year' });
   });
 
   it('infers common web and auth library columns (tokens, userAgent, image, expiry, flags)', () => {

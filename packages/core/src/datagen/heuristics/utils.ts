@@ -1,5 +1,6 @@
 import type { Faker } from '@faker-js/faker';
 import type { ColumnDataType, ColumnMeta, TableMeta } from '../../schema/types.ts';
+import type { HeuristicInput } from './types.ts';
 
 export function normalizeIdentifierTokens(raw: string): readonly string[] {
   const spaced = raw
@@ -55,6 +56,26 @@ export function matchesPrefix(key: string, prefixes: readonly string[]): boolean
     }
   }
   return false;
+}
+
+const HIGHER_EDUCATION = ['college', 'university', 'institute', 'institution'] as const;
+
+/**
+ * Whether the row describes a student: `leader_year` counts when the table also has `leader_college`,
+ * and for `also: 'department'` a `leader_department` too.
+ */
+export function isBesideCollege(
+  { table, column, key }: HeuristicInput,
+  also?: 'department',
+): boolean {
+  const prefix = key.slice(0, key.lastIndexOf('_') + 1);
+  const has = (...names: readonly string[]): boolean =>
+    findSiblingColumn(
+      table,
+      column,
+      names.flatMap((name) => [`${prefix}${name}`, `${prefix}${name}_name`]),
+    ) !== undefined;
+  return has(...HIGHER_EDUCATION) && (!also || has('department', 'dept', 'branch'));
 }
 
 export function findSiblingColumn(
