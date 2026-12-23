@@ -85,10 +85,15 @@ export function checkRows(input: CheckRowsInput): readonly ValidationIssue[] {
         const signature = JSON.stringify(parts.map((p) => p?.[0]));
         if (seen.has(signature)) {
           const name = `${table.name}.${key.map((c) => c.propertyName).join(' + ')}`;
+          const links = key.every((c) => row.edges.some((e) => e.fkColumn === c.propertyName));
+          const hint =
+            links && key.length === 2
+              ? '. To link rows at random without repeating a pair, use plan.connect(joinTable, left, right)'
+              : '';
           report(
             'DUPLICATE_VALUE',
             name,
-            `"${name}" must be unique, but more than one row would have ${parts.map((p) => p?.[1]).join(' + ')}`,
+            `"${name}" must be unique, but more than one row would have ${parts.map((p) => p?.[1]).join(' + ')}${hint}`,
           );
           break;
         }

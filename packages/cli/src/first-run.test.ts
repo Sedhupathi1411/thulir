@@ -84,6 +84,31 @@ function createTables(): void {
   sqlite.close();
 }
 
+it('loads files that import a type without the type keyword, and reports errors at the right line', async () => {
+  await writeShop({ before: "import { connect } from './connect'; connect('app.db');" });
+  const connect = (body: string) => `import {
+  DatabaseSync,
+  SQLTagStore,
+} from 'node:sqlite';
+
+interface Options {
+  readonly store?: SQLTagStore;
+}
+
+export function connect(file: string, _options: Options = {}): typeof DatabaseSync {
+  ${body}
+}
+`;
+  await write('src/connect.ts', connect('return DatabaseSync;'));
+  createTables();
+  vi.stubEnv(VARIABLE, 'app.db');
+  expect(await runInNode('run', 'demo', '--mode', 'append'), shown()).toBe(0);
+
+  await write('src/connect.ts', connect("throw new Error('no connection');"));
+  expect(await runInNode('list')).toBe(1);
+  expect(shown()).toContain('no connection\nAt: src/connect.ts:11:9');
+});
+
 it('works in a project that npm init marked as commonjs', async () => {
   vi.stubEnv(VARIABLE, 'app.db');
   await writeShop({ before: "import { label } from './label'; void label;" });

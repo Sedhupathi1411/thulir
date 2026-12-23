@@ -49,6 +49,7 @@ The first run inserts everything. Later runs insert only what is missing:
 - A row that already exists is kept exactly as it is, including edits made by hand.
 - New rows link to the rows that are really in the database, even if their ids differ.
 - When you add a table or a column to the seed, the values of the other rows do not change.
+- A seeded row that someone deleted comes back, because it is missing.
 
 `skipExisting` never updates and never deletes. If you rename a user in the seed, the user in staging keeps the old name. To change a row that is already there, use [`plan.upsert`](./plans-and-scenarios.md).
 

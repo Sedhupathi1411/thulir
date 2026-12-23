@@ -95,6 +95,19 @@ let tsResolveHookRegistered = false;
 const NEEDS_COMPILER =
   /\b(?:enum|namespace|module)\s+[\w$]|^\s*@\w|constructor\s*\([^)]*\b(?:public|private|protected|readonly)\s/m;
 
+const NAMED_IMPORTS = /^\s*import\s+(?!type\b)(?:[\w$]+\s*,\s*)?\{([^}]*)\}/gm;
+
+/**
+ * Whether the file may import a type without saying so, as in `import { Client, ClientConfig } from
+ * 'pg'`. Node keeps such a name and then fails to find it, while a compiler drops it. Types start
+ * with a capital letter by convention. A class does too, but compiling its file is harmless.
+ */
+function mayImportTypeAsValue(source: string): boolean {
+  return [...source.matchAll(NAMED_IMPORTS)].some(([, names]) =>
+    names?.split(',').some((name) => /^\s*[A-Z]/.test(name)),
+  );
+}
+
 function projectFilePath(url: string): string | undefined {
   return url.startsWith('file://') && !url.includes('/node_modules/')
     ? fileURLToPath(url)
@@ -148,7 +161,11 @@ interface TypeScriptCompilerLike {
   transpileModule(
     input: string,
     options: {
-      readonly compilerOptions?: { readonly module?: number; readonly target?: number };
+      readonly compilerOptions?: {
+        readonly module?: number;
+        readonly target?: number;
+        readonly inlineSourceMap?: boolean;
+      };
       readonly fileName?: string;
     },
   ): { readonly outputText: string };
@@ -308,7 +325,12 @@ function resolveTsconfigPathAlias(specifier: string, parentDir: string): string 
 interface EsbuildLike {
   transformSync(
     input: string,
-    options: { readonly loader: 'ts'; readonly target: string; readonly sourcefile: string },
+    options: {
+      readonly loader: 'ts';
+      readonly target: string;
+      readonly sourcefile: string;
+      readonly sourcemap: 'inline';
+    },
   ): { readonly code: string };
 }
 
@@ -331,7 +353,11 @@ function transpileTypeScript(filePath: string, source: string): string | undefin
     const ts = tryRequire(from, 'typescript') as TypeScriptCompilerLike | undefined;
     if (typeof ts?.transpileModule === 'function') {
       return ts.transpileModule(source, {
-        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          inlineSourceMap: true,
+        },
         fileName: filePath,
       }).outputText;
     }
@@ -347,6 +373,7 @@ function transpileTypeScript(filePath: string, source: string): string | undefin
           loader: 'ts',
           target: 'es2022',
           sourcefile: filePath,
+          sourcemap: 'inline',
         }).code;
       }
     }
@@ -360,6 +387,7 @@ function transpileTypeScript(filePath: string, source: string): string | undefin
  * - TypeScript `.js`-to-`.ts` imports
  * - `tsconfig.json` `paths` aliases (e.g. `@/*`)
  * - TypeScript syntax unsupported by Node's strip-only mode (e.g. `enum`, `namespace`)
+ * - Types imported without the `type` keyword
  * all load cleanly from the CLI.
  */
 export function ensureTsResolveHook(): void {
@@ -409,10 +437,13 @@ export function ensureTsResolveHook(): void {
       const format = filePath ? moduleFormatFor(filePath, context.format) : undefined;
       if (filePath?.endsWith('.ts') && (format ?? context.format) !== 'commonjs-typescript') {
         const source = readFileSync(filePath, 'utf8');
-        const transpiled = NEEDS_COMPILER.test(source)
-          ? transpileTypeScript(filePath, source)
-          : undefined;
+        const transpiled =
+          NEEDS_COMPILER.test(source) || mayImportTypeAsValue(source)
+            ? transpileTypeScript(filePath, source)
+            : undefined;
         if (transpiled !== undefined) {
+          // So that errors point at the line in the user's own file
+          process.setSourceMapsEnabled(true);
           return { format: 'module', source: transpiled, shortCircuit: true };
         }
       }

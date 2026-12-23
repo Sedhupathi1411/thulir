@@ -47,10 +47,11 @@ export function hintForDatabaseError(err: unknown, mode?: string): string | unde
 /** The first place in the project's own code that the error passed through. */
 function findProjectLocation(err: Error, cwd: string): string | undefined {
   for (const [, url, position] of (err.stack ?? '').matchAll(
-    /(file:\/\/[^\s)]+?):(\d+(?::\d+)?)/g,
+    // A compiled file appears as a plain path, any other as a URL
+    /(file:\/\/[^\s)]+?|(?<=[(\s])(?:\/|[A-Za-z]:\\)[^)\n]+?):(\d+(?::\d+)?)/g,
   )) {
     if (!url || url.includes('/node_modules/')) continue;
-    const relative = path.relative(cwd, fileURLToPath(url));
+    const relative = path.relative(cwd, url.startsWith('file:') ? fileURLToPath(url) : url);
     if (!relative.startsWith('..')) return `${relative}:${position}`;
   }
   return undefined;
@@ -76,6 +77,11 @@ export function describeFailure(
   if ((err as { code?: unknown }).code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
     lines.push(
       'Node cannot run this TypeScript syntax by itself. Install "esbuild" as a dev dependency and Thulir will use it.',
+    );
+  }
+  if (/does not provide an export named '[A-Z]/.test(err.message)) {
+    lines.push(
+      'If that is a type, import it as "import { type Name }", or install "esbuild" as a dev dependency and Thulir will handle it.',
     );
   }
   if (LOOKS_LIKE_MISSING_ENV.test(err.message)) {

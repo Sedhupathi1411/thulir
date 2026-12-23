@@ -2,6 +2,12 @@
 
 Changes that alter the values a seed generates are marked **[data]**.
 
+## 0.1.0-beta.2 (2026-12-23)
+
+- Fixed projects failing to load with "does not provide an export named" when a file imports a type without the `type` keyword, such as `import { Client, ClientConfig } from 'pg'`.
+- Errors in files that Thulir compiles now point at the right line.
+- When random links repeat a pair in a join table, the error now suggests `plan.connect`.
+
 ## 0.1.0-beta.1 (2026-12-23)
 
 - Fixed the `thulir` command sometimes never exiting after it finished its work, seen with PGlite. The command now runs in a child process, which is ended if it reports its result but does not exit. This adds about 50 ms.
