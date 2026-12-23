@@ -10,7 +10,7 @@ export default defineConfig({
   vite: {
     plugins: [
       llmstxt({
-        domain: 'https://thulir.pages.dev',
+        domain: 'https://thulir-docs.pages.dev',
         ignoreFiles: ['README.md'],
       }),
     ],

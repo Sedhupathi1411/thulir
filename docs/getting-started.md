@@ -12,7 +12,7 @@ Using Cursor, Claude Code, Antigravity, or Copilot? Paste this prompt to let you
 
 ```text
 Set up Thulir (`thulir`) for deterministic database seeding in this Drizzle ORM project.
-Read the docs at https://thulir.pages.dev/llms-full.txt first, then:
+Read the docs at https://thulir-docs.pages.dev/llms-full.txt first, then:
 1. Install `thulir` as a dev dependency using this repo's package manager.
 2. Run `npx thulir inspect` right away (zero-config via `drizzle.config.ts`, or `--schema <path>`) to audit the existing Drizzle schema, and check the DB setup (if this project uses Cloudflare D1, set `dbLimits: { maxParams: 100 }` and create `scripts/seed.ts` with Wrangler's `getPlatformProxy()`).
 3. Create `src/seed.ts` with a `local-dev` scenario covering our core tables and foreign keys, with a fixed `referenceDate`.
