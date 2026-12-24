@@ -23,7 +23,7 @@ That is enough. Names match emails, foreign keys point at real rows, and unique 
 
 ## Quickstart
 
-You need Node.js 22.18 or newer, and a project with a Drizzle schema.
+You need Node.js 22.18 or newer, and a project with a Drizzle schema whose tables already exist in the database. If they do not yet, create them with your migrations or `npx drizzle-kit push`.
 
 **1. Install**
 
@@ -31,7 +31,7 @@ You need Node.js 22.18 or newer, and a project with a Drizzle schema.
 npm install -D thulir@beta
 ```
 
-**2. Create `src/seed.ts`** next to your existing `db` and schema files:
+**2. Create `src/seed.ts`.** Point the two imports at your own `db` and schema files, and use your own tables and columns in place of `organizations`, `users` and `orgId`:
 
 ```ts
 import { createThulir } from 'thulir/drizzle';
