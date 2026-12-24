@@ -76,11 +76,20 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm docs:build
 ```
 
-**4. Commit, push to `main`, and wait for CI to pass.**
+**4. Open a pull request, wait for CI to pass, and merge it.** `main` only changes through pull requests.
 
 ```bash
-gh run watch
+git switch -c release/0.1.0-beta.1
+git commit -am "Release 0.1.0-beta.1"
+git push -u origin release/0.1.0-beta.1
+gh pr create --fill
+gh pr checks --watch
+gh pr merge --squash --delete-branch
+git switch main
+git pull
 ```
+
+Publish and tag from this updated `main`.
 
 **5. Try the package in a clean project**
 
