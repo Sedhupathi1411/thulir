@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+    # labeled and unlabeled make `guard` look again. Every job reruns, so `test` never rests on a skipped one.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
       - run: pnpm docs:previews --check
       - run: pnpm docs:build
 
-  test:
+  vitest:
     name: Test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -88,3 +90,54 @@ jobs:
           DRIZZLE: ${{ matrix.drizzle }}
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm exec vitest run packages/core packages/drizzle packages/cli/src/run-safety.test.ts
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Look for leaked secrets
+        run: docker run --rm -v "$PWD:/repo:ro" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner --verbose
+
+  # Passes on pushes, where there is no pull request to check
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Workflow changes need the owner's label
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          grep -q '^\.github/' <<<"$files" || exit 0
+          labels="$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name')"
+          grep -qx 'owner-approved' <<<"$labels" && exit 0
+          echo "::error::This PR changes .github/. The owner must check it and add the owner-approved label."
+          exit 1
+
+  # The one test result to require on `main`. It runs even when a job it needs failed or
+  # was cancelled, because GitHub counts a skipped required check as passed.
+  test:
+    name: test
+    needs: [check, vitest, drizzle, secrets]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job must have succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
