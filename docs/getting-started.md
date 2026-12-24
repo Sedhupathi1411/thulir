@@ -66,6 +66,8 @@ Right after installing, you can run `npx thulir inspect` (or `npx thulir inspect
 
 Pass your Drizzle schema directly into `createThulir` and describe the rows you want. Thulir reads your column types, enums, max lengths, foreign keys, and unique constraints to fill names, emails, slugs, and dates automatically.
 
+Point the two imports at your own `db` and schema files, and use your own tables and columns in place of `organizations`, `users`, `orgId` and `role`.
+
 ```ts
 // src/seed.ts
 import { createThulir } from 'thulir/drizzle';
@@ -91,6 +93,8 @@ export { db };
 ---
 
 ## Step 3: Preview and Run
+
+The tables must already exist in your database. If they do not yet, create them with your migrations or `npx drizzle-kit push`.
 
 ```bash
 # See which columns get realistic data automatically vs. generic placeholders
