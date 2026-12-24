@@ -73,7 +73,7 @@ A published version number can never be used again, even after unpublishing.
 
 ```bash
 pnpm install
-pnpm lint && pnpm typecheck && pnpm test && pnpm docs:build
+pnpm lint && pnpm build && pnpm typecheck && pnpm test && pnpm docs:build
 ```
 
 **4. Open a pull request, wait for CI to pass, and merge it.** `main` only changes through pull requests.
