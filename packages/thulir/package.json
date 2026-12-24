@@ -58,7 +58,7 @@
     "prepack": "tsdown && node ../../scripts/npm-readme.mjs"
   },
   "dependencies": {
-    "@faker-js/faker": "^9.6.0"
+    "@faker-js/faker": "10.6.0"
   },
   "peerDependencies": {
     "drizzle-orm": ">=0.36.4 <1 || ^1.0.0-rc.6"

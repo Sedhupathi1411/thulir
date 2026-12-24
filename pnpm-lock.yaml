@@ -370,8 +370,8 @@ importers:
   packages/core:
     dependencies:
       '@faker-js/faker':
-        specifier: ^9.6.0
-        version: 9.9.0
+        specifier: 10.6.0
+        version: 10.6.0
 
   packages/drizzle:
     dependencies:
@@ -404,8 +404,8 @@ importers:
   packages/thulir:
     dependencies:
       '@faker-js/faker':
-        specifier: ^9.6.0
-        version: 9.9.0
+        specifier: 10.6.0
+        version: 10.6.0
     devDependencies:
       '@thulir/cli':
         specifier: workspace:*
@@ -1274,9 +1274,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@faker-js/faker@9.9.0':
-    resolution: {integrity: sha512-OEl393iCOoo/z8bMezRlJu+GlRGlsKbUAN7jKB6LhnKoqKve5DXRpalbItIIcwnCjs1k/FOPjFzcA6Qn+H+YbA==}
-    engines: {node: '>=18.0.0', npm: '>=9.0.0'}
+  '@faker-js/faker@10.6.0':
+    resolution: {integrity: sha512-3RQHgEtvL1Frl/d1cSreo7qhJ3Gk1OdNUai/CtZ8G+wYeRQnJih3s9xJ9/kgYekPQRdwgh0HXRPqMlzWGwivIQ==}
+    engines: {node: ^20.19.0 || ^22.13.0 || ^23.5.0 || >=24.0.0, npm: '>=10'}
 
   '@iconify-json/simple-icons@1.2.106':
     resolution: {integrity: sha512-vN9TaRtJC/tF+reZQplrgRjHn3M88End8R0+vX6Oe+eY9j+MkM+PZoLKOe/F3azT3F4mMeYZUCcMzIC66uSrSA==}
@@ -3798,7 +3798,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@faker-js/faker@9.9.0': {}
+  '@faker-js/faker@10.6.0': {}
 
   '@iconify-json/simple-icons@1.2.106':
     dependencies:
