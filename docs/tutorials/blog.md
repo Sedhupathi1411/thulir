@@ -106,7 +106,7 @@ npx thulir run dev --dry-run --show-samples
 ```text
 Dry run of "dev" (seed: v1): would write 55 rows. Nothing was changed.
   authors   3 to add
-    sample: {"name":"Jermaine Kerluke","email":"jermaine.kerluke@slight-translation.net","bio":"Thymum cubo bos…"}
+    sample: {"name":"Mr. Jamir Champlin I","email":"mr.jamir.champlin.i@slight-translation.net","bio":"Thymum cubo bos…"}
   posts     12 to add
     sample: {"title":"A simple plan for switching careers","slug":"a-simple-plan-for-switching-careers",…}
 ```

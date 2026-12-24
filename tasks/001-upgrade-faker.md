@@ -9,7 +9,7 @@ Installing Thulir reports no vulnerabilities. Faker up to 10.4.0 is affected by 
 
 ## Files to change
 
-- `packages/core/package.json`, `packages/thulir/package.json`: `@faker-js/faker` to `^10.5.0`
+- `packages/core/package.json`, `packages/thulir/package.json`: `@faker-js/faker` to exactly `10.6.0`, without `^`. A range would let two installs give different rows for the same seed: 10.5.0 and 10.6.0 generate different names, emails and phone numbers
 - `pnpm-lock.yaml`: through `pnpm install`
 - `packages/core/src`: only what the new major version requires
 - `docs/tutorials/previews/`: through `pnpm docs:previews`, if values change

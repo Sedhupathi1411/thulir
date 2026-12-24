@@ -4,6 +4,9 @@ Changes that alter the values a seed generates are marked **[data]**.
 
 ## 0.1.0-beta.3 (2026-12-23)
 
+- **[data]** Upgraded Faker to 10, which fixes the security warning for [GHSA-qxc2-j82w-r537](https://github.com/advisories/GHSA-qxc2-j82w-r537). Most seeds now give different rows. Names, usernames, emails, company names and slugs, cities, street addresses, phone numbers, past dates such as `createdAt`, image URLs, some country and file names, and hacker phrases change.
+- Faker is now pinned to an exact version, so that everyone on the same Thulir version gets the same rows.
+- Faker 10 also affects your own generators that use `faker`: `finance.maskedNumber`, `image.avatarLegacy`, `image.urlPlaceholder`, `internet.color`, `internet.userName`, `faker.name` and `faker.address` are gone, and `word` methods now throw when no word has the length you ask for.
 - **[data]** Titles fit the table. Posts and articles get titles such as "What I learned from cycling to work", and tasks, todos, issues and tickets get ones such as "Fix the login form for mobile users". Other tables keep the titles they had. Slugs made from these titles change too.
 
 ## 0.1.0-beta.2 (2026-12-23)

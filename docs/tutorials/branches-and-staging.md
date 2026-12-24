@@ -92,7 +92,7 @@ Both now hold the same rows:
 
 <DataPreview title="Local and staging" :tables="start" open="tasks" />
 
-Task 1 is "Redesign the billing page for small screens", assigned to Hattie Marquardt, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
+Task 1 is "Redesign the billing page for small screens", assigned to America Considine, in both places. When a tester says "task 1 looks wrong", you can open the same task on your machine.
 
 ## 3. A tester changes staging
 
