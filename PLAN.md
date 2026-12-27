@@ -2,16 +2,16 @@
 
 **Goal:** a developer who finds Thulir through a post can install it without warnings, follow the docs without dead links, and get their database seeded.
 
-**Status:** proposed. The owner approves this plan and any change to it.
+**Status:** approved by the owner on 28 December 2026. Only the owner approves changes to it.
 
 **Not now:** custom domain, MySQL support, version 1.0.
 
 ## Milestone 1: Safe to share
 
-- [ ] **1. Fix the install warning.** `npm install thulir` reports 2 high severity vulnerabilities, both from Faker 9. → [task 001](./tasks/001-upgrade-faker.md)
-- [ ] **2. Finish CI.** Add a secret scan, a guard on workflow changes and one overall `test` result, then protect `main`. → [task 002](./tasks/002-finish-ci.md)
-- [ ] **3. Release 0.1.0-beta.3.** npm still has beta.2. → [task 003](./tasks/003-release-beta-3.md)
-- [ ] **4. Redeploy the docs** (owner), right after the release. The README links to tutorials that return 404 on the live site. Steps are in [RELEASING.md](./RELEASING.md#redeploy-the-docs).
+- [x] **1. Fix the install warning.** `npm install thulir` reports 2 high severity vulnerabilities, both from Faker 9. → [task 001](./tasks/001-upgrade-faker.md)
+- [ ] **2. Finish CI.** Add a secret scan, a guard on workflow changes and one overall `test` result, then protect `main`. → [task 002](./tasks/002-finish-ci.md) Left: require pull requests and the `secrets`, `guard` and `test` checks on `main` (owner).
+- [x] **3. Release 0.1.0-beta.3.** npm still has beta.2. → [task 003](./tasks/003-release-beta-3.md)
+- [x] **4. Redeploy the docs** (owner), right after the release. The README links to tutorials that return 404 on the live site. Steps are in [RELEASING.md](./RELEASING.md#redeploy-the-docs).
 
 ## Milestone 2: Good first impression
 
