@@ -5,3 +5,6 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+
+# The npm page shows no README without this
+embedReadme: true

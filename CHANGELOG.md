@@ -2,6 +2,10 @@
 
 Changes that alter the values a seed generates are marked **[data]**.
 
+## Unreleased
+
+- The README now shows on the npm package page.
+
 ## 0.1.0-beta.3 (2026-12-24)
 
 - **[data]** Upgraded Faker to 10, which fixes the security warning for [GHSA-qxc2-j82w-r537](https://github.com/advisories/GHSA-qxc2-j82w-r537). Most seeds now give different rows. Names, usernames, emails, company names and slugs, cities, street addresses, phone numbers, past dates such as `createdAt`, image URLs other than avatars, and some country and file names change.
