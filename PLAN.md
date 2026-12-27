@@ -16,6 +16,7 @@
 ## Milestone 2: Good first impression
 
 - [ ] **13. README on the npm page:** make sure the package page shows it. → [task 004](./tasks/004-npm-page-readme.md)
+- [ ] **14. Logo in the README:** the sprout logo at the top, on GitHub and npm. → [task 005](./tasks/005-readme-logo.md)
 - [ ] **5. Demo.** About 20 seconds: an empty database fills up, then a second run gives the same rows. Add it to the README and the docs home page.
 - [ ] **6. Link preview image** for the docs site and the GitHub repository.
 - [ ] **7. GitHub page** (owner): website link, topics, and a release entry.
