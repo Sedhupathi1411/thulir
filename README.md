@@ -1,3 +1,5 @@
+<p align="center"><img src="./docs/public/logo.svg" width="96" alt="Thulir sprout logo"></p>
+
 # Thulir (துளிர்)
 
 **Fill your dev and staging databases with realistic data that stays the same for everyone.**
