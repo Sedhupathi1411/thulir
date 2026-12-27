@@ -14,7 +14,7 @@
 
 ## Details
 
-Checked on 28 December 2026: the published 0.1.0-beta.3 package contains `README.md`, and the npm registry returns README text for `thulir`. First open the npm page in a browser. If the README still does not show, find out why before changing anything.
+Checked on 28 December 2026: the page showed no README. No published version carried it in its own package details, which `embedReadme` in `pnpm-workspace.yaml` now does. Confirm on the npm page after the next release.
 
 ## Don't change
 
