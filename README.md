@@ -12,6 +12,8 @@ plan.addMany(schema.users, 50);
 
 That is enough. Names match emails, foreign keys point at real rows, and unique and CHECK constraints hold.
 
+<img src="./docs/public/demo.svg" width="720" alt="An empty database is seeded with users. Running the command again gives the same rows.">
+
 > **Status:** beta. Supports Drizzle on **Postgres** and **SQLite**. The API may still change before 1.0.
 
 ## Why use it
