@@ -31,6 +31,8 @@ features:
 
 ## What it looks like
 
+<img src="/demo.svg" alt="An empty database is seeded with users. Running the command again gives the same rows.">
+
 ```ts
 // src/seed.ts
 import { createThulir } from 'thulir/drizzle';
