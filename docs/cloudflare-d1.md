@@ -4,8 +4,8 @@ Seed your **Cloudflare D1** database locally with Wrangler (or directly inside a
 
 Full working examples:
 
-- D1 only: [`examples/cloudflare-d1`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/cloudflare-d1)
-- D1 + Durable Object SQLite: [`examples/cloudflare-d1-do`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/cloudflare-d1-do)
+- D1 only: [`examples/cloudflare-d1`](https://github.com/sedhupathi-dev/thulir/tree/main/examples/cloudflare-d1)
+- D1 + Durable Object SQLite: [`examples/cloudflare-d1-do`](https://github.com/sedhupathi-dev/thulir/tree/main/examples/cloudflare-d1-do)
 
 ---
 

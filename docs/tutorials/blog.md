@@ -9,7 +9,7 @@ import withReadingTime from './previews/blog-4.json';
 
 An empty blog is hard to work on: no posts to list, no comments to style. In this tutorial you fill one with authors, posts and comments, then change the seed and see what happens to the data you already had.
 
-It takes about five minutes. The finished code is in [`examples/blog`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/blog).
+It takes about five minutes. The finished code is in [`examples/blog`](https://github.com/sedhupathi-dev/thulir/tree/main/examples/blog).
 
 ## 1. Create the project
 

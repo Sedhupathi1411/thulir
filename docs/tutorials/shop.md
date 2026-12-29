@@ -7,7 +7,7 @@ import withRules from './previews/shop-2.json';
 
 Random data breaks down as soon as values depend on each other. An order for two mugs should cost twice the price of a mug. In this tutorial you seed a shop on Postgres, find what is wrong with the data, and fix it with a few rules.
 
-It takes about ten minutes. The finished code is in [`examples/shop`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/shop).
+It takes about ten minutes. The finished code is in [`examples/shop`](https://github.com/sedhupathi-dev/thulir/tree/main/examples/shop).
 
 ## 1. Create the project
 

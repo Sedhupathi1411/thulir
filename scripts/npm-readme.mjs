@@ -6,7 +6,7 @@ const readme = readFileSync(new URL('README.md', root), 'utf8');
 writeFileSync(
   new URL('packages/thulir/README.md', root),
   readme
-    .replaceAll('](./', '](https://github.com/Sedhupathi1411/thulir/blob/main/')
+    .replaceAll('](./', '](https://github.com/sedhupathi-dev/thulir/blob/main/')
     // Images need the file itself, not GitHub's page about it
-    .replaceAll('src="./', 'src="https://raw.githubusercontent.com/Sedhupathi1411/thulir/main/'),
+    .replaceAll('src="./', 'src="https://raw.githubusercontent.com/sedhupathi-dev/thulir/main/'),
 );

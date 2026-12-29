@@ -11,6 +11,6 @@ it('leaves no relative link or image in the README for npm', () => {
 
   expect(packed).not.toMatch(/\]\(\.\/|src="\.\//);
   expect(packed).toContain(
-    'src="https://raw.githubusercontent.com/Sedhupathi1411/thulir/main/docs/public/logo.svg"',
+    'src="https://raw.githubusercontent.com/sedhupathi-dev/thulir/main/docs/public/logo.svg"',
   );
 });

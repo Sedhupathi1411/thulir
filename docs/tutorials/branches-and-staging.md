@@ -8,7 +8,7 @@ import staging from './previews/branches-3.json';
 
 You add a column on your branch. A teammate adds a table on theirs. Both get merged, and staging must get both without losing what the testers did there. In this tutorial you play all the parts.
 
-It takes about fifteen minutes. The finished code, after both merges, is in [`examples/task-tracker`](https://github.com/Sedhupathi1411/thulir/tree/main/examples/task-tracker).
+It takes about fifteen minutes. The finished code, after both merges, is in [`examples/task-tracker`](https://github.com/sedhupathi-dev/thulir/tree/main/examples/task-tracker).
 
 ## 1. Create the project
 
