@@ -1,6 +1,6 @@
 # Contributing
 
-Bug reports with a small schema are the most useful contribution. If Thulir fails on your tables, please [open an issue](https://github.com/Sedhupathi1411/thulir/issues/new/choose).
+Bug reports with a small schema are the most useful contribution. If Thulir fails on your tables, please [open an issue](https://github.com/sedhupathi-dev/thulir/issues/new/choose).
 
 ## Set up
 

@@ -6,7 +6,7 @@ For maintainers: how to redeploy the docs site and publish Thulir to npm. Run ev
 | --------- | ------------------------------------------------------------------------ |
 | Docs site | <https://thulir-docs.pages.dev> (Cloudflare Pages project `thulir-docs`) |
 | Package   | <https://www.npmjs.com/package/thulir>                                   |
-| Code      | <https://github.com/Sedhupathi1411/thulir>, branch `main`                |
+| Code      | <https://github.com/sedhupathi-dev/thulir>, branch `main`                |
 
 ## Redeploy the docs
 

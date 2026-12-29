@@ -20,10 +20,10 @@
     "factories"
   ],
   "homepage": "https://thulir-docs.pages.dev",
-  "bugs": "https://github.com/Sedhupathi1411/thulir/issues",
+  "bugs": "https://github.com/sedhupathi-dev/thulir/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Sedhupathi1411/thulir.git",
+    "url": "git+https://github.com/sedhupathi-dev/thulir.git",
     "directory": "packages/thulir"
   },
   "license": "MIT",

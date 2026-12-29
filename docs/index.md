@@ -14,7 +14,7 @@ hero:
       link: /getting-started
     - theme: alt
       text: GitHub
-      link: https://github.com/Sedhupathi1411/thulir
+      link: https://github.com/sedhupathi-dev/thulir
 
 features:
   - title: Zero boilerplate to start

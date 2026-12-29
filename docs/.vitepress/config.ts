@@ -46,7 +46,7 @@ export default defineConfig({
       { text: 'CLI', link: '/cli' },
       {
         text: 'Examples',
-        link: 'https://github.com/Sedhupathi1411/thulir/tree/main/examples',
+        link: 'https://github.com/sedhupathi-dev/thulir/tree/main/examples',
       },
     ],
 
@@ -85,7 +85,7 @@ export default defineConfig({
       provider: 'local',
     },
 
-    socialLinks: [{ icon: 'github', link: 'https://github.com/Sedhupathi1411/thulir' }],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/sedhupathi-dev/thulir' }],
 
     footer: {
       message:
