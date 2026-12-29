@@ -12,7 +12,7 @@ Read this with `PLAN.md`. The plan was approved by the owner on 28 December 2026
 
 ## Waiting for the owner
 
-1. Tag beta.4 and create its GitHub release, if not done: `git tag v0.1.0-beta.4 82d13c1`, `git push origin v0.1.0-beta.4`, `gh release create v0.1.0-beta.4 --prerelease --notes-file CHANGELOG.md`. On 29 December neither existed.
+1. Nothing to do for the release: the beta.4 tag and GitHub release were created on 29 December.
 2. Check whether <https://www.npmjs.com/package/thulir> shows the README. If it does, tick item 13. If not, find out why (task 004).
 3. Watch the Discord post. Paste questions and bugs to the agent, without people's names.
 4. If nobody replies in 2 or 3 days, post on LinkedIn (draft below) with the same GIF.
