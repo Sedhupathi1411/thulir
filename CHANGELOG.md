@@ -2,9 +2,11 @@
 
 Changes that alter the values a seed generates are marked **[data]**.
 
-## Unreleased
+## 0.1.0-beta.4 (2026-12-29)
 
-- The README now shows on the npm package page.
+- The README now shows on the npm package page, with a logo and a demo.
+- Links point to the repository's new address, github.com/sedhupathi-dev/thulir.
+- Generated data is the same as in 0.1.0-beta.3.
 
 ## 0.1.0-beta.3 (2026-12-24)
 
